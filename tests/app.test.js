@@ -992,3 +992,17 @@ test('bulk grocery errors remain visible and keep the draft available for retry'
  assert.equal(doc.getElementById('bulkGroceryDialog').open,true);assert.match(doc.getElementById('bulkGroceryError').textContent,/Could not save/);
  assert.equal(doc.getElementById('bulkGroceryText').value,'Bananas');assert.equal(doc.getElementById('saveBulkGroceries').disabled,false);
 });
+
+test('a bottle of 4.25 oz (or any amount) is accepted, and the stepper keeps quarters', async t => {
+  const {dom,w,doc,errors}=await fixture(); t.after(() => dom.window.close());
+  doc.querySelector('[data-baby-log="bottle"]').click();
+  const amount=doc.getElementById('babyLogAmount');
+  amount.value='4.25'; assert.equal(amount.checkValidity(), true, 'the phone’s own number check allows 4.25');
+  amount.value='4.33'; assert.equal(amount.checkValidity(), true);
+  amount.value='4.25'; doc.querySelector('[data-step="1"]').click(); assert.equal(amount.value, '4.75', '4.25 + ½');
+  doc.querySelector('[data-step="-1"]').click(); assert.equal(amount.value, '4.25');
+  for (const id of ['babyLogLeft','babyLogRight']) { const side=doc.getElementById(id); side.disabled=false; side.value='2.1'; assert.equal(side.checkValidity(), true, id); side.disabled=true; }
+  doc.getElementById('babyLogForm').dispatchEvent(new w.Event('submit',{cancelable:true})); await settle();
+  assert.equal(doc.getElementById('babyLogDialog').open,false); assert.match(doc.getElementById('babyStats').textContent,/4\.25 oz/);
+  assert.deepEqual(errors,[]);
+});

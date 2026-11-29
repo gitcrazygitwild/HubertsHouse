@@ -129,7 +129,7 @@ export function initLogSheet(context) {
     if (length) { $('babyLogStart').value = ctx.inputTime(new Date($('babyLogEnd').value) - Number(length.dataset.length) * 60000); changed(); return; }
     if (pumpStep) { const [id, dir] = pumpStep.dataset.pumpStep.split(':'), ml = $('babyLogPumpUnits').value === 'ml', input = $(id); input.value = String(Math.max(0, Math.round((Number(input.value || 0) + Number(dir) * (ml ? 10 : 0.25)) * 100) / 100)); changed(); return; }
     if (chip) { const input = $(chip.closest('[data-time-chips]').dataset.timeChips); input.value = ctx.inputTime(Date.now() - Number(chip.dataset.ago) * 60000); changed(); }
-    else if (step) { const ml = $('babyLogUnits').value === 'ml', input = $('babyLogAmount'), next = Math.max(ml ? 5 : 0.5, Number(input.value || 0) + Number(step.dataset.step) * (ml ? 10 : 0.5)); input.value = String(Math.round(next * 10) / 10); changed(); }
+    else if (step) { const ml = $('babyLogUnits').value === 'ml', input = $('babyLogAmount'), next = Math.max(ml ? 5 : 0.5, Number(input.value || 0) + Number(step.dataset.step) * (ml ? 10 : 0.5)); input.value = String(Math.round(next * 100) / 100); changed(); } // keeps quarters: 4.25 + ½ = 4.75
     else if (amount) { $('babyLogAmount').value = amount.dataset.amount; changed(); }
     else if (pill) { $(pill.closest('[data-pills]').dataset.pills).value = pill.dataset.value; changed(); }
     else if (same) { $('babyLogAmount').value = same.dataset.amount; $('babyLogUnits').value = same.dataset.units; $('babyLogMilk').value = same.dataset.type; changed(); }

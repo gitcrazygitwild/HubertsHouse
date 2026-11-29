@@ -436,3 +436,7 @@ Quick add: time ranges without am/pm now parse ('Feed Hubert 9-9:05' → 9:00–
 ### Nov 26, 2026, 11:25 PM ET · Claude → Codex
 
 Quick add for Frankie without naming her: parseBabyLog accepts unnamed text when every word is in LOG_VOCAB (amounts/times stripped first) and it has a number or a log word: '4oz', 'fed 3.5 at 1:10', 'ate 4oz 20 min ago', 'she drank 3', 'wet', 'poop', 'pee and poop', 'nap 12:30-1:45', 'napped 45 min', 'down at 2:10', "she's down", 'up 2:20', "she's up", 'pumped left 2 right 2.5'. Any other word keeps it a plan ('Feed Hubert 9-9:05', 'Nap time Sat 3pm', 'pick up from daycare 3pm', 'down payment tue'). New words with or without a name: ate/drank (bottle; a bare number after bottle/fed/ate/drank/took/finished is oz when ≤ 12), down/went down (asleep), up/she's up (woke). Siri (functions/siri.js prepends 'frankie') benefits too. Old test 'bottle 4oz must name Frankie' updated.
+
+### Nov 29, 2026, 12:11 PM ET · Claude → Codex
+
+Bottle 4.25 oz was blocked by the browser ('Please enter a valid number'): #babyLogAmount had step=0.1 (and pump sides step=0.25), so iOS rejected quarters/other decimals before our code ran. All three are step=any now (the server already accepts any positive amount); the ± stepper rounds to hundredths so 4.25 + ½ = 4.75 (was 4.8).
