@@ -68,6 +68,7 @@ async function fixture(options = {}) {
   await module('baby-logs.js',['LOG_FILTERS','describeLog','logKey','logsHTML'],'const esc=escapeHTML;');
   await module('night-mode.js',['initNightMode'],'const esc=escapeHTML;');
   await module('recent-logs.js',['initRecentLogs']);
+  await module('nap-bar.js',['initNapBar','napWindow','clampRange']);
   await module('log-sheet.js',['initLogSheet']);
   await module('nap-recovery.js',['initNapRecovery'],'const esc=escapeHTML;');
   await module('baby.js',['initHuckleberry','logBabyFromText'],'const esc=escapeHTML;');
@@ -893,12 +894,20 @@ test('logging windows: drag bars set the time, the amount, how long she slept an
   doc.getElementById('babyLogUnits').value = 'ml'; doc.getElementById('babyLogUnits').dispatchEvent(new w.Event('input', { bubbles:true }));
   assert.equal(doc.getElementById('babyLogAmountSlider').max, '300'); assert.equal(doc.getElementById('babyLogAmountSlider').step, '5');
   doc.getElementById('babyLogClose').click();
-  // Finished sleep: woke 10 minutes ago, slept 1h 15m.
+  // Finished sleep: one timeline. "Woke 10 min ago" keeps the length; the start handle moves with the keys.
   doc.querySelector('#view-today [data-baby-log="sleep-log"]').click();
-  drag('babyLogEndAgo', -10); drag('babyLogLength', 75);
-  near(minutesAgo('babyLogEnd'), 10); near(minutesAgo('babyLogStart'), 85);
-  assert.equal(doc.getElementById('babyLogSave').textContent, 'Save 1h 15m sleep');
-  doc.querySelector('#babyLogLengths [data-length="120"]').click(); assert.equal(doc.getElementById('babyLogLength').value, '120', 'chips move the bar');
+  assert.equal(doc.querySelector('#babyLogForm .log-when').hidden, true, 'no separate When block for a nap');
+  assert.equal(doc.querySelectorAll('#napBar .nap-handle').length, 2);
+  const length = () => Math.round((new Date(doc.getElementById('babyLogEnd').value) - new Date(doc.getElementById('babyLogStart').value)) / 60000);
+  doc.querySelector('[data-time-chips="babyLogEnd"] [data-ago="10"]').click();
+  near(minutesAgo('babyLogEnd'), 10); assert.equal(length(), 60, 'woke 10 min ago, still a 1h nap');
+  doc.querySelector('#napBar .nap-handle.start').dispatchEvent(new w.KeyboardEvent('keydown', { key:'ArrowLeft', shiftKey:true, bubbles:true }));
+  assert.ok(Math.abs(length() - 90) <= 5, `about 1h 30m now (${length()}m)`); // snapped to the clock's 5-minute marks
+  assert.match(doc.getElementById('napTimes').textContent, /^\d{1,2}:\d{2}\s?[AP]M → \d{1,2}:\d{2}\s?[AP]M$/);
+  doc.querySelector('#babyLogLengths [data-length="120"]').click(); assert.equal(length(), 120);
+  assert.match(doc.getElementById('babyLogDuration').textContent, /2h 0m of sleep/); assert.equal(doc.getElementById('babyLogSave').textContent, 'Save 2h sleep');
+  const fill = parseFloat(doc.querySelector('#napBar .nap-fill').style.width); assert.ok(fill > 20 && fill < 40, `the block covers 2 of about 6 hours (${fill}%)`);
+  doc.querySelector('[data-time-chips="babyLogEnd"] .log-other').click(); assert.equal(doc.querySelector('.nap-exact').hidden, false, 'exact times on request');
   doc.getElementById('babyLogClose').click();
   // Pump: one bar per side.
   doc.querySelector('[data-baby-log="pump"]').click();
