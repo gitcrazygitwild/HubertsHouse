@@ -149,3 +149,24 @@ html.night-open { overflow: hidden; }
 /* Mack's hat guesses: a hollow, dashed dot (they're not in the competition). */
 .strip-dot.hat { fill:var(--card); stroke:#7a63b5; stroke-width:2; stroke-dasharray:2 2; }
 .guess-list li.is-hat .guess-dot { background:transparent; border:2px dashed #7a63b5; }
+
+/* Finished sleep: one timeline (nap-bar.js) instead of three sliders. */
+.nap-block { padding-top:6px; }
+.nap-summary { display:flex; align-items:baseline; justify-content:space-between; gap:10px; margin:4px 0 12px; }
+.nap-times { font-family:var(--serif, Georgia, serif); font-size:24px; line-height:1.2; color:var(--text); }
+.nap-length { font-size:12px; font-weight:700; color:var(--accent); background:color-mix(in srgb, var(--accent) 14%, transparent); padding:4px 10px; border-radius:999px; white-space:nowrap; }
+.nap-bar { padding:2px 13px 22px; touch-action:none; user-select:none; -webkit-user-select:none; }
+.nap-track { position:relative; height:44px; border-radius:14px; background:color-mix(in srgb, var(--border) 55%, transparent); cursor:pointer; }
+.nap-fill { position:absolute; top:6px; bottom:6px; border-radius:10px; background:linear-gradient(90deg, color-mix(in srgb, var(--chart-nap, #9a7fe0) 80%, transparent), var(--chart-nap, #9a7fe0)); cursor:grab; }
+.nap-bar.is-dragging .nap-fill { cursor:grabbing; }
+.nap-handle { position:absolute; top:50%; width:26px; height:26px; margin:-13px 0 0 -13px; padding:0; border-radius:50%; border:3px solid var(--card); background:var(--chart-night, #3b4fb0); box-shadow:0 2px 6px #0004; cursor:ew-resize; touch-action:none; }
+.nap-handle.end { background:var(--card); border-color:var(--chart-night, #3b4fb0); }
+.nap-handle:focus-visible { outline:3px solid #ab885b; outline-offset:2px; }
+.nap-bar.is-dragging .nap-handle { transform:scale(1.15); }
+.nap-ticks span { position:absolute; top:calc(100% + 5px); transform:translateX(-50%); font-size:10.5px; font-weight:600; color:var(--muted); white-space:nowrap; }
+.nap-ticks span::before { content:''; position:absolute; left:50%; top:-9px; height:5px; border-left:1px solid var(--border); }
+.nap-ticks .nap-now { color:var(--accent); transform:translateX(-100%); }
+.nap-ticks .nap-now::before { left:auto; right:0; }
+.nap-exact { display:grid; grid-template-columns:1fr 1fr; gap:10px; margin-top:10px; }
+.nap-exact label { display:grid; gap:4px; font-size:11px; font-weight:700; color:var(--muted); text-transform:uppercase; letter-spacing:.05em; }
+@media (prefers-reduced-motion:reduce) { .nap-bar.is-dragging .nap-handle { transform:none; } }

@@ -18,7 +18,7 @@ async function fixture(handler) {
   w.setInterval=()=>0; w.HTMLDialogElement.prototype.showModal=function(){this.open=true;}; w.HTMLDialogElement.prototype.close=function(){this.open=false;};
   Object.assign(w,{config:{huckleberryServiceEnabled:true},getFunctions:()=>({}),httpsCallable:()=>async data=>({data:await handler(data)}),esc:escapeHTML,renderHTML,dayStripSVG,STRIP_LANES,CATS,guessRounds,hatGuess,hatSeed,sweetspotQuiet,currentBedtime,morningPicks,MACK_EXCUSE,purrfectWindow,huckleberryPrediction,miaForecast,bottleForecast,averageCalls,sleepAwareBottle,sweetspotEntry,sweetspotPatch,previousSweetspot,scorePredictions,recoveredEntry,logsHTML,describeLog,logKey,renderFrankie:()=>{},initFrankie:()=>{},sampleHistory:()=>({sleeps:[],bottles:[]}),samplePredictions:()=>[],showNotice:value=>notices.push(value),showView:()=>{}});
   // The parts split out of baby.js load first, each in its own scope, exposing its init.
-  for (const [file, name] of [['night-mode.js','initNightMode'],['recent-logs.js','initRecentLogs'],['log-sheet.js','initLogSheet'],['nap-recovery.js','initNapRecovery']]) {
+  for (const [file, name] of [['nap-bar.js','initNapBar'],['night-mode.js','initNightMode'],['recent-logs.js','initRecentLogs'],['log-sheet.js','initLogSheet'],['nap-recovery.js','initNapRecovery']]) {
     const part = (await readFile(new URL(`../${file}`,import.meta.url),'utf8')).replace(/^import[^\n]+\n/gm,'').replace(/\bexport /g,'');
     w.eval(`(() => { ${part}\nwindow.${name}=${name}; })();`);
   }

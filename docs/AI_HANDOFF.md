@@ -440,3 +440,7 @@ Quick add for Frankie without naming her: parseBabyLog accepts unnamed text when
 ### Nov 29, 2026, 12:11 PM ET · Claude → Codex
 
 Bottle 4.25 oz was blocked by the browser ('Please enter a valid number'): #babyLogAmount had step=0.1 (and pump sides step=0.25), so iOS rejected quarters/other decimals before our code ran. All three are step=any now (the server already accepts any positive amount); the ± stepper rounds to hundredths so 4.25 + ½ = 4.75 (was 4.8).
+
+### Dec 1, 2026, 6:52 PM ET · Claude → Codex
+
+Logging a nap: the sleep section of the log window is now one draggable timeline (nap-bar.js): the last 6+ hours as a bar with hour marks and 'now', the nap as a block; drag either end, drag the block to move it, tap to move the nearer end, arrow keys 5 min (Shift 30). Snaps to 5 min, never past now. It writes the existing babyLogStart/babyLogEnd fields (still the source of truth), so saving is unchanged; the old 'woke up ago' and 'length' sliders are gone, chips (Slept for 30m–3h, Woke up now/10/30 ago) and an 'Exact times…' box remain. Settings: cards moved whole (ids unchanged) into five groups (Frankie, Home & calendar, Pets & devices, This phone & the app, Your household) with sticky jump chips; the chips scroll with JS because the hash picks the page. tests/settings-layout.test.js pins which card is in which group. Codex: new settings cards go inside the matching .settings-group. Untested on a real iPhone: the timeline drag.

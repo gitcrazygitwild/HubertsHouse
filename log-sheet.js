@@ -1,8 +1,9 @@
 // The log window (bottle, diaper, finished sleep, pump): time chips and drag bars, amount
 // chips, "same as last", and a Save button that says what it will do. Edits from Recent
 // logs open it too. Moved unchanged from baby.js; `ctx` is baby.js's shared state and actions.
+import { initNapBar } from './nap-bar.js';
 const $ = id => document.getElementById(id);
-let ctx, formChild, formVersion, formId, formEdit = null;
+let ctx, formChild, formVersion, formId, formEdit = null, napBar = null;
 const LOG_LOOK = { bottle:['🍼','Bottle','Save bottle'], diaper:['♡','Diaper change','Save diaper'], 'sleep-log':['☾','Finished sleep','Save sleep'], pump:['🤱','Pump','Save pump'] };
 const lengthText = minutes => minutes < 60 ? `${minutes}m` : `${Math.floor(minutes / 60)}h${minutes % 60 ? ` ${minutes % 60}m` : ''}`;
 const AMOUNTS = { oz:[2, 3, 4, 5, 6], ml:[60, 90, 120, 150, 180] };
@@ -27,15 +28,12 @@ function applyLogSlider(target) {
   if (!target?.classList?.contains('log-slider')) return;
   const value = Number(target.value), agoTime = () => ctx.inputTime(Math.round((Date.now() + value * 60000) / 60000) * 60000); // nearest minute, so "45m" reads "45 min ago"
   if (target.id === 'babyLogStartAgo') $('babyLogStart').value = agoTime();
-  else if (target.id === 'babyLogEndAgo') $('babyLogEnd').value = agoTime();
-  else if (target.id === 'babyLogLength') $('babyLogStart').value = ctx.inputTime(new Date($('babyLogEnd').value) - value * 60000);
   else if (SLIDER_FIELD[target.id]) $(SLIDER_FIELD[target.id]).value = String(value);
 }
 function syncLogSliders() {
   const clamp = (input, value) => { input.value = String(Math.min(Number(input.max), Math.max(Number(input.min), value))); };
   const ago = id => -Math.round((Date.now() - new Date($(id).value)) / 300000) * 5; // minutes, to the nearest 5
-  clamp($('babyLogStartAgo'), ago('babyLogStart')); clamp($('babyLogEndAgo'), ago('babyLogEnd'));
-  clamp($('babyLogLength'), Math.round((new Date($('babyLogEnd').value) - new Date($('babyLogStart').value)) / 60000));
+  clamp($('babyLogStartAgo'), ago('babyLogStart'));
   // Bottle and pump ranges follow the units.
   const ranges = { oz:{ bottle:[0.5, 10, 0.25], side:[0, 8, 0.25] }, ml:{ bottle:[15, 300, 5], side:[0, 240, 5] } };
   const set = (input, [min, max, step], value, label) => { input.min = min; input.max = max; input.step = step; clamp(input, value); const ends = input.nextElementSibling?.children; if (ends) { ends[0].textContent = label(min); ends[1].textContent = label(max); } };
@@ -50,6 +48,11 @@ function syncLogForm() {
   if (kind === 'sleep-log') {
     const minutes = Math.round((new Date(end) - new Date(start)) / 60000);
     $('babyLogDuration').textContent = Number.isFinite(minutes) && minutes > 0 ? `${minutes >= 60 ? `${Math.floor(minutes / 60)}h ` : ''}${minutes % 60}m of sleep` : 'Wake-up must be after sleep started';
+    // The nap: "10:37 PM → 11:38 PM" on top, the timeline under it, the exact boxes in step.
+    const at = value => new Date(value).toLocaleTimeString([], { hour:'numeric', minute:'2-digit' });
+    $('napTimes').textContent = start && end ? `${at(start)} → ${at(end)}` : '';
+    if ($('babyNapStart').value !== start) $('babyNapStart').value = start;
+    napBar?.draw();
   }
   for (const group of document.querySelectorAll('[data-time-chips]')) {
     const input = $(group.dataset.timeChips), minutes = Math.round((Date.now() - new Date(input.value)) / 60000);
@@ -71,7 +74,7 @@ function syncLogForm() {
     const ago = (Date.now() - new Date($(group.dataset.timeChips).value)) / 60000;
     // On the drag bar's 5-minute grid and within its range: no need for the exact box.
     const onSlider = slider && ago >= -1 && ago <= -Number(slider.min) + 1 && Math.abs(ago - Math.round(ago / 5) * 5) <= 1;
-    if (box) box.hidden = onSlider && box.dataset.open !== 'true';
+    if (box) box.hidden = slider ? onSlider && box.dataset.open !== 'true' : box.dataset.open !== 'true'; // the nap timeline covers any time; its exact boxes open on request
     group.querySelector('[data-other-time]')?.setAttribute('aria-pressed', String(!!box && !box.hidden));
   }
   const slept = Math.round((new Date(end) - new Date(start)) / 60000);
@@ -93,6 +96,7 @@ function openLog(kind, prefill = {}, editing = null) {
   document.querySelectorAll('.log-custom-time').forEach(box => { delete box.dataset.open; }); $('babyLogTitle').textContent = editing ? `Edit ${title.toLowerCase()}` : title; $('babyLogSave').textContent = editing ? 'Save changes' : save;
   $('babyLogNotesWrap').hidden = !!editing; // notes stay as they are in Huckleberry
   $('babyLogStartLabel').textContent = kind === 'sleep-log' ? 'Fell asleep' : kind === 'diaper' ? 'Changed' : 'When';
+  document.querySelector('#babyLogForm .log-when').hidden = kind === 'sleep-log'; // a finished sleep has its own timeline
   $('babyLogStart').value = ctx.inputTime(prefill.start || Date.now() - (kind === 'sleep-log' ? 3600000 : 0)); $('babyLogEnd').value = ctx.inputTime(prefill.end || Date.now());
   // New bottles start from the last bottle logged (amount, units, milk).
   const last = lastBottle(), same = $('babyLogSame');
@@ -118,7 +122,10 @@ export function initLogSheet(context) {
   return { open:openLog, init() {
   $('babyLogCancel').addEventListener('click', () => { if (!ctx.busy) $('babyLogDialog').close(); });
   $('babyLogDialog').addEventListener('cancel', e => { if (ctx.busy) e.preventDefault(); });
-  $('babyLogForm').addEventListener('input', e => { applyLogSlider(e.target); formId = crypto.randomUUID(); syncLogForm(); });
+  $('babyLogForm').addEventListener('input', e => { if (e.target.id === 'babyNapStart') $('babyLogStart').value = e.target.value; applyLogSlider(e.target); formId = crypto.randomUUID(); syncLogForm(); });
+  // Finished sleep: the nap timeline edits both times at once.
+  napBar = initNapBar($('napBar'), { getRange:() => ({ start:new Date($('babyLogStart').value).getTime(), end:new Date($('babyLogEnd').value).getTime() }),
+    setRange:(start, end) => { $('babyLogStart').value = ctx.inputTime(start); $('babyLogEnd').value = ctx.inputTime(end); formId = crypto.randomUUID(); syncLogForm(); } });
   $('babyLogClose').addEventListener('click', () => { if (!ctx.busy) $('babyLogDialog').close(); });
   // Chips, stepper and pills set the real inputs, then count as an edit.
   const changed = () => { formId = crypto.randomUUID(); syncLogForm(); };
@@ -128,7 +135,12 @@ export function initLogSheet(context) {
     if (other) { const box = other.closest('.log-block').querySelector('.log-custom-time'); box.dataset.open = 'true'; box.hidden = false; syncLogForm(); box.querySelector('input')?.focus(); return; }
     if (length) { $('babyLogStart').value = ctx.inputTime(new Date($('babyLogEnd').value) - Number(length.dataset.length) * 60000); changed(); return; }
     if (pumpStep) { const [id, dir] = pumpStep.dataset.pumpStep.split(':'), ml = $('babyLogPumpUnits').value === 'ml', input = $(id); input.value = String(Math.max(0, Math.round((Number(input.value || 0) + Number(dir) * (ml ? 10 : 0.25)) * 100) / 100)); changed(); return; }
-    if (chip) { const input = $(chip.closest('[data-time-chips]').dataset.timeChips); input.value = ctx.inputTime(Date.now() - Number(chip.dataset.ago) * 60000); changed(); }
+    if (chip) {
+      const id = chip.closest('[data-time-chips]').dataset.timeChips, input = $(id), length = new Date($('babyLogEnd').value) - new Date($('babyLogStart').value);
+      input.value = ctx.inputTime(Date.now() - Number(chip.dataset.ago) * 60000);
+      if (id === 'babyLogEnd' && length > 0) $('babyLogStart').value = ctx.inputTime(new Date(input.value) - length); // "woke 10 min ago" keeps how long she slept
+      changed();
+    }
     else if (step) { const ml = $('babyLogUnits').value === 'ml', input = $('babyLogAmount'), next = Math.max(ml ? 5 : 0.5, Number(input.value || 0) + Number(step.dataset.step) * (ml ? 10 : 0.5)); input.value = String(Math.round(next * 100) / 100); changed(); } // keeps quarters: 4.25 + ½ = 4.75
     else if (amount) { $('babyLogAmount').value = amount.dataset.amount; changed(); }
     else if (pill) { $(pill.closest('[data-pills]').dataset.pills).value = pill.dataset.value; changed(); }
