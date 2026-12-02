@@ -485,5 +485,5 @@ export const sleepStream = onRequest({ region:'us-central1', timeoutSeconds:30, 
   const result = streamResponse(request.path);
   response.status(result.status).set({ 'content-type':result.type, 'cache-control':result.cache, 'accept-ranges':'none' });
   if (request.method === 'HEAD') { response.set('content-length', String(Buffer.byteLength(result.body))).end(); return; }
-  response.send(result.body);
+  response.send(Buffer.isBuffer(result.body) ? result.body : Buffer.from(result.body)); // a Buffer, so Express adds no charset to the media type Sonos reads
 });
