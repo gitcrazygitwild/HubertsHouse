@@ -73,6 +73,39 @@ test('only the chosen speakers, and stopping leaves music alone if someone took 
   assert.equal((await sound.read()).state.playing, false);
 });
 
+test('the volume is set after the stream loads, and moving the slider while Hush plays turns the speakers right away', async () => {
+  const db = fakeDb(), sonos = fakeSonos();
+  const sound = createSleepSound({ db, sonos:async () => sonos.api, streamBase:'https://fn.example/sleepStream', now:() => T0, wait:async () => {} });
+  await sound.start();
+  const load = sonos.calls.findIndex(c => c[1].endsWith('/loadStreamUrl'));
+  assert.deepEqual(sonos.calls.slice(load + 1).filter(c => c[0] === 'POST' && c[1].endsWith('/playerVolume')).map(c => c[2].volume), [20, 20, 20], 'again after loading, on every speaker');
+  const saved = await sound.saveSettings({ volume:34 });
+  assert.equal(saved.volumeSet, true); assert.equal(saved.settings.volume, 34); assert.equal(saved.state.volume, 34);
+  assert.deepEqual(sonos.volumes, { nursery:34, kitchen:34, living:34 });
+  const before = sonos.calls.length; await sound.saveSettings({ volume:34, auto:false });
+  assert.ok(!sonos.calls.slice(before).some(c => c[0] === 'POST'), 'same volume: nothing sent');
+  await sound.stop();
+  assert.deepEqual(sonos.volumes, { nursery:12, kitchen:35, living:30 }, 'still put back how they were');
+  const quiet = await sound.saveSettings({ volume:15 });
+  assert.equal(quiet.volumeSet, false, 'not playing: saved for next time'); assert.deepEqual(sonos.volumes, { nursery:12, kitchen:35, living:30 });
+});
+
+test('speakers that refuse their own volume get the group volume, and a refusal is shown', async () => {
+  const db = fakeDb(), sonos = fakeSonos(); let groupOk = true;
+  const api = async (path, options = {}) => {
+    if (options.method === 'POST' && path.endsWith('/playerVolume')) throw new Error('nope');
+    if (path.endsWith('/groupVolume')) { if (!groupOk) throw new Error('nope'); sonos.calls.push(['POST', path, options.body]); return {}; }
+    return sonos.api(path, options);
+  };
+  const sound = createSleepSound({ db, sonos:async () => api, streamBase:'https://fn.example/sleepStream', now:() => T0, wait:async () => {} });
+  await sound.start();
+  assert.ok(sonos.calls.some(c => c[1].endsWith('/groupVolume') && c[2].volume === 20));
+  assert.equal((await sound.read()).state.lastError, null);
+  groupOk = false;
+  await assert.rejects(sound.setVolume(40), /wouldn’t change the volume/);
+  assert.equal((await sound.read()).state.volume, 20);
+});
+
 test('automatic: starts once per sleep, stops when she wakes, and a hand stop keeps it off for that sleep', () => {
   const on = cleanSettings({}), t = T0, timer = { active:true, uuid:'abc', start:new Date(t - 60000).toISOString() };
   assert.equal(plan(timer, on, { playing:false }, t), 'start');

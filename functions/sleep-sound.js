@@ -4,7 +4,9 @@
 // - Settings (server-only, privateSleepSound/home): play automatically, the volume, and
 //   which speakers (none chosen = every speaker).
 // - Start: note each speaker's group and volume, put the chosen speakers in one group, set
-//   the volume, then load the stream (it fades in over 30 seconds by itself).
+//   the volume, then load the stream (it fades in over 30 seconds by itself) and set the
+//   volume again, since a new session can change it.
+// - Volume: changing it in Settings while Hush plays turns the speakers to it right away.
 // - Stop: if Hush is still what's playing, turn it down in two steps, pause, and put the
 //   groups and volumes back. If someone has since played something else, leave it alone.
 // - Automatic: a sleep timer starting (in Hubert's House, Siri or the Huckleberry app)
@@ -53,7 +55,15 @@ export function createSleepSound({ db, sonos, streamBase, connected = async () =
     if (!households[0]?.id) fail('failed-precondition', 'Sonos didn’t list any speakers for this account.');
     return households[0].id;
   }
-  const publicState = (state, t) => ({ playing:isPlaying(state, t), startedAt:state.startedAt || null, by:state.by || null, speakers:state.playerIds?.length || 0, lastError:state.lastError || null, stoppedAt:state.stoppedAt || null });
+  const publicState = (state, t) => ({ playing:isPlaying(state, t), startedAt:state.startedAt || null, by:state.by || null, speakers:state.playerIds?.length || 0, volume:state.volume ?? null, lastError:state.lastError || null, stoppedAt:state.stoppedAt || null });
+  // Every speaker in the group to this volume; if Sonos refuses them one by one, the group
+  // volume instead. Returns how many speakers took it (players with a fixed volume never do).
+  async function applyVolume(api, groupId, ids, volume) {
+    const results = await Promise.all(ids.map(id => api(`/players/${enc(id)}/playerVolume`, { method:'POST', body:{ volume, muted:false } }).then(() => true, () => false)));
+    const set = results.filter(Boolean).length;
+    if (set || !groupId) return set;
+    return api(`/groups/${enc(groupId)}/groupVolume`, { method:'POST', body:{ volume } }).then(() => ids.length, () => 0);
+  }
 
   async function start({ by = 'manual', timerId = null } = {}) {
     const t = now();
@@ -75,12 +85,14 @@ export function createSleepSound({ db, sonos, streamBase, connected = async () =
       await Promise.all(ids.map(async id => { const v = await api(`/players/${enc(id)}/playerVolume`).catch(() => null); if (Number.isFinite(v?.volume) && !v.fixed) before.volumes[id] = v.volume; }));
       const { group } = await api(`/households/${enc(home)}/groups/createGroup`, { method:'POST', body:{ playerIds:ids } });
       if (!group?.id) fail('unavailable', 'Sonos didn’t group the speakers. Try again.');
-      await Promise.all(Object.keys(before.volumes).map(id => api(`/players/${enc(id)}/playerVolume`, { method:'POST', body:{ volume:settings.volume, muted:false } }).catch(() => {})));
+      await applyVolume(api, group.id, ids, settings.volume);
       const startedAt = now(), streamUrl = `${streamBase}/${streamPath(startedAt)}`;
       const { sessionId } = await api(`/groups/${enc(group.id)}/playbackSession`, { method:'POST', body:APP });
       if (!sessionId) fail('unavailable', 'Sonos didn’t start a session. Try again.');
       await api(`/playbackSessions/${enc(sessionId)}/playbackSession/loadStreamUrl`, { method:'POST', body:{ streamUrl, playOnCompletion:true, stationMetadata:{ name:streamName } } });
-      const next = { playing:true, startedAt, by, timerId, volume:settings.volume, skippedTimer:state.skippedTimer || null, household:home, groupId:group.id, playerIds:ids, before, starting:null, lastError:null, failedAt:null };
+      const took = await applyVolume(api, group.id, ids, settings.volume);
+      const next = { playing:true, startedAt, by, timerId, volume:settings.volume, skippedTimer:state.skippedTimer || null, household:home, groupId:group.id, playerIds:ids, before, starting:null, failedAt:null,
+        lastError:took ? null : 'Hush is playing, but Sonos wouldn’t change the volume. Use the Sonos app to set it.' };
       await ref.set({ state:next });
       return { started:true, state:publicState(next, startedAt) };
     } catch (error) {
@@ -98,7 +110,7 @@ export function createSleepSound({ db, sonos, streamBase, connected = async () =
     const group = groups.find(g => g.id === state.groupId) || groups.find(g => g.playerIds?.some(id => state.playerIds.includes(id)));
     const meta = group ? await api(`/groups/${enc(group.id)}/playbackMetadata`).catch(() => null) : null;
     if (group && playingHush(meta)) {
-      const volumes = Object.keys(state.before?.volumes || {});
+      const volumes = state.playerIds || [];
       for (const share of [0.6, 0.3]) {                                                       // a gentle step down, then pause
         await Promise.all(volumes.map(id => api(`/players/${enc(id)}/playerVolume`, { method:'POST', body:{ volume:Math.round((state.volume || 20) * share) || 1 } }).catch(() => {})));
         await wait(1500);
@@ -114,8 +126,20 @@ export function createSleepSound({ db, sonos, streamBase, connected = async () =
     return { stopped:true, state:publicState(done, t) };
   }
 
+  // Turn the playing speakers to a new volume (Settings' slider while Hush plays).
+  async function setVolume(volume) {
+    const t = now(), { state } = await read();
+    if (!isPlaying(state, t)) return { set:false, state:publicState(state, t) };
+    const api = await sonos();
+    const took = await applyVolume(api, state.groupId, state.playerIds || [], volume);
+    if (!took) fail('unavailable', 'Sonos wouldn’t change the volume. Try again, or use the Sonos app.');
+    const next = { ...state, volume, lastError:null };
+    await save(next);
+    return { set:true, state:publicState(next, t) };
+  }
+
   return {
-    read,
+    read, setVolume,
     // For Today's button: no Sonos calls, just what's saved.
     async light() { const t = now(), { settings, state } = await read(); return { connected:await connected().catch(() => false), auto:settings.auto, state:publicState(state, t) }; },
     async status() {
@@ -129,9 +153,11 @@ export function createSleepSound({ db, sonos, streamBase, connected = async () =
       return { settings, state:publicState(state, t), speakers, problem };
     },
     async saveSettings(input) {
-      const settings = cleanSettings(input);
+      const settings = cleanSettings(input), { state } = await read();
       await ref.set({ settings }, { merge:true });
-      return this.status();
+      let volumeSet = false;
+      if (isPlaying(state, now()) && state.volume !== settings.volume) volumeSet = (await setVolume(settings.volume)).set;
+      return { ...await this.status(), volumeSet };
     },
     start, stop,
     // Called with Huckleberry's sleep timer whenever Hubert's House sees it. Never throws.
