@@ -74,8 +74,12 @@ async function act(kind) {
 async function saveSettings(change) {
   if (!status) return;
   const settings = { ...status.settings, ...change };
-  if (demo) { status.settings = settings; return render(); }
-  try { status = (await call({ action:'settings', settings })).data; light = light && { ...light, auto:status.settings.auto }; }
+  if (demo) { status.settings = settings; if ('volume' in change && status.state.playing) showNotice(`Preview: the speakers would turn to ${settings.volume}.`); return render(); }
+  try {
+    status = (await call({ action:'settings', settings })).data; light = light && { ...light, auto:status.settings.auto, state:status.state || light.state };
+    if ('volume' in change) showNotice(!status.state?.playing ? `Saved. Hush starts at volume ${status.settings.volume} next time.`
+      : status.volumeSet || status.state.volume === status.settings.volume ? `Volume ${status.settings.volume} on the speakers now.` : 'Saved, but Sonos didn’t change the volume. Try again.');
+  }
   catch (e) { showNotice(message(e)); }
   render();
 }
