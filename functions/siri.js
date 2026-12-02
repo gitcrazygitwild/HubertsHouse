@@ -15,11 +15,13 @@ export const hashSiriKey = key => createHash('sha256').update(String(key)).diges
 // in the Authorization header with or without "Bearer" (any case), in an
 // X-Siri-Key header, or in a JSON "key" field; quotes and invisible characters
 // picked up when pasting are ignored. A key is "hh_" + 43 base64url characters.
-const KEY_PATTERN = /hh_[A-Za-z0-9_-]{43}(?![A-Za-z0-9_-])/;
+// The key must start on its own ("Bearer" is removed first): a key's random part can
+// itself contain "hh_", which must never be read as the start of a key.
+const KEY_PATTERN = /(?<![A-Za-z0-9_-])hh_[A-Za-z0-9_-]{43}(?![A-Za-z0-9_-])/;
 const clean = value => String(value ?? '').replace(/[\u200B-\u200D\u2060\uFEFF"'“”‘’<>]/g, '');
 export function readKey(headers = {}, body = {}) {
   for (const value of [headers.authorization, headers.Authorization, headers['x-siri-key'], body?.key]) {
-    const match = clean(value).match(KEY_PATTERN);
+    const match = clean(value).trim().replace(/^bearer\s*/i, '').match(KEY_PATTERN);
     if (match) return match[0];
   }
   return null;
