@@ -93,6 +93,9 @@ test('keys typed on a phone are found however the header was written', () => {
     assert.equal(readKey({ authorization:value }), key, JSON.stringify(value));
   assert.equal(readKey({ 'x-siri-key':key }), key); assert.equal(readKey({}, { key:` ${key}\n` }), key);
   assert.equal(readKey({ authorization:`Bearer ${key}junk` }), null); assert.equal(readKey({ authorization:`Bearer ${key.slice(0, -3)}` }), null);
+  const tricky = `hh_A${'hh_'}${'B'.repeat(39)}`; // a random part that contains "hh_" itself
+  assert.equal(readKey({ authorization:`Bearer ${tricky}` }), tricky); assert.equal(readKey({ authorization:`Bearer${tricky}` }), tricky);
+  assert.equal(readKey({ authorization:`Bearer ${tricky}junk` }), null, 'never read from the hh_ inside the key');
   assert.match(missingKeyHint({}), /add a header named Authorization/);
   assert.match(missingKeyHint({ authorization:'Bearer' }), /no Siri key in it/);
   assert.match(missingKeyHint({ authorization:`Bearer ${key.slice(0, -3)}` }), /cut off/);
