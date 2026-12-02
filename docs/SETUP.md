@@ -199,6 +199,17 @@ How it works (`functions/smart-home.js`):
 - Both collections are server-only under the catch-all rule.
 - Tokens refresh automatically. Because Secret Manager isn't used, a deploy never fails while these are unset.
 
+### Sleep sound on the Sonos
+
+Once Sonos is connected, **Settings → Frankie → Sleep sound on the Sonos** plays "Hush" on the speakers while Frankie sleeps. Choose whether it plays automatically, the volume (default 20) and which speakers (default: every speaker). Today's baby card gets a 🔊 Hush button.
+
+- **The sound** is `functions/sounds/hush.aac` plus `hush.json`, made once by `python3 scripts/make-hush.py` (needs numpy and ffmpeg). It is steady noise between pink and brown, from 35 Hz to about 4.5 kHz, with no hiss, music or swells. A 5-minute cycle repeats seamlessly after a 30-second fade-in. The pieces are AAC-LC, 32 kHz mono, 15 seconds each.
+- **The stream** is `sleepStream` (`functions/sleep-stream.js`), a public HTTP function that serves a live HLS stream: `/<start>/live.m3u8` and `/<start>/<n>.aac`. It keeps no state, holds nothing private and ends 16 hours after it starts. Sonos's Control API only plays live streams through `loadStreamUrl`, so it can't be a plain file.
+- **The control** is `sleepSoundControl` (`functions/sleep-sound.js`), with settings and state in server-only `privateSleepSound/home`.
+  - **Start:** it notes each chosen speaker's group and volume, groups the speakers, sets the volume, then creates a playback session and loads the stream.
+  - **Stop:** it turns the volume down in two steps, pauses, and puts the groups and volumes back. If someone has started playing something else on those speakers, stop leaves it alone.
+- **Automatic:** the Huckleberry handler reports Frankie's sleep timer (`onSleep`) when a sleep starts or stops in Hubert's House or by Siri, and on every snapshot. The app refreshes every minute while open, and the 15-minute reminders job checks the timer too, so a sleep started in the Huckleberry app is noticed within about a minute when the app is open, or within 15 minutes otherwise. It plays once per sleep. Stopping it by hand during a sleep keeps it off until the next one.
+
 ## 7. Birthdays from Apple Contacts (optional)
 
 Apple's "Birthdays" calendar is generated on each device from Contacts, so it never appears in the iCloud calendar list.

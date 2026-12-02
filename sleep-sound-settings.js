@@ -1,0 +1,120 @@
+// Sleep sound: "Hush" on the Sonos while Frankie sleeps (functions/sleep-sound.js).
+// Settings → Frankie → Sleep sound: play automatically, volume, which speakers, play or
+// stop now, and listen on this phone. Today's baby card gets a 🔊 Hush button.
+import { getFunctions, httpsCallable } from 'https://www.gstatic.com/firebasejs/12.9.0/firebase-functions.js';
+import { config } from './config.js';
+import { showNotice } from './household.js';
+
+const $ = id => document.getElementById(id);
+const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({ '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;' })[c]);
+const at = iso => new Date(iso).toLocaleTimeString([], { hour:'numeric', minute:'2-digit' });
+export const streamBase = () => `https://${config.functionsRegion}-${config.firebase.projectId}.cloudfunctions.net/sleepStream`;
+const SAMPLE = { settings:{ auto:true, volume:20, players:null }, state:{ playing:false, startedAt:null, speakers:0, lastError:null }, speakers:[{ id:'k', name:'Kitchen' }, { id:'l', name:'Living Room' }, { id:'n', name:'Nursery' }], problem:null };
+let call = null, demo = false, status = null, light = null, busy = false, listening = null;
+const message = e => e?.code === 'functions/not-found' ? 'The sleep sound is still deploying. Try again in a few minutes.' : e?.message || 'Sonos couldn’t be reached. Try again shortly.';
+const needsSonos = text => /Connect Sonos|app details|Add the Sonos/i.test(text || '');
+
+export function nowPlayingText(state) {
+  if (state?.playing) return `Playing on ${state.speakers === 1 ? 'one speaker' : `${state.speakers || 'your'} speakers`} since ${at(state.startedAt)}${state.by === 'auto' ? ' (she fell asleep)' : ''}.`;
+  if (state?.lastError) return `Last try didn’t work: ${state.lastError}`;
+  return 'Off right now.';
+}
+export function sleepSoundHTML(s, { demo:preview = false, canListen = false, listening:on = false, busy:wait = false } = {}) {
+  if (!s) return '<p class="tiny muted">Checking the speakers…</p>';
+  if (!s.speakers) return needsSonos(s.problem)
+    ? '<p class="tiny">Connect Sonos first, under <a href="#settingsDevices" data-hush-jump="devicesSettings">Philips Hue and Sonos</a>. Then this card lists your speakers.</p>'
+    : `<p class="tiny">Sonos didn’t answer: ${esc(s.problem || 'try again shortly.')}</p><button type="button" class="btn" data-hush="reload">Try again</button>`;
+  const off = wait ? ' disabled' : '', all = !s.settings.players, chosen = new Set(s.settings.players || []);
+  return `<div class="hush-now${s.state.playing ? ' is-playing' : ''}"><span class="hush-dot" aria-hidden="true"></span><span class="hush-status" role="status">${esc(nowPlayingText(s.state))}</span>
+      <button type="button" class="btn${s.state.playing ? '' : ' btn-primary'}" data-hush="${s.state.playing ? 'stop' : 'start'}"${off}>${s.state.playing ? '■ Stop' : '▶ Play now'}</button></div>
+    <label class="push-choice hush-auto"><input type="checkbox" data-hush-set="auto"${s.settings.auto ? ' checked' : ''}${off} /><span><strong>Play when Frankie falls asleep</strong><small>Starts when a sleep starts (here, by Siri or in Huckleberry) and stops when she wakes</small></span></label>
+    <label class="hush-volume"><span>Volume <output>${s.settings.volume}</output></span><input type="range" min="5" max="60" step="1" value="${s.settings.volume}" data-hush-set="volume" aria-label="Sleep sound volume"${off} /></label>
+    <fieldset class="hush-speakers"><legend>Speakers</legend>
+      <label class="push-choice"><input type="checkbox" data-hush-all${all ? ' checked' : ''}${off} /><span><strong>Every speaker</strong><small>Grouped together while it plays, then put back how they were</small></span></label>
+      ${s.speakers.map(p => `<label class="hush-speaker"><input type="checkbox" data-hush-speaker="${esc(p.id)}"${all || chosen.has(p.id) ? ' checked' : ''}${all || wait ? ' disabled' : ''} /> ${esc(p.name)}</label>`).join('')}
+    </fieldset>
+    ${canListen ? `<div class="connection-actions"><button type="button" class="btn" data-hush="listen" aria-pressed="${on}">${on ? '■ Stop listening' : '🎧 Listen on this phone'}</button></div>` : ''}
+    ${preview ? '<p class="tiny muted">In the household app this plays on your Sonos. This preview doesn’t play anything.</p>' : ''}`;
+}
+function render() {
+  const root = $('sleepSoundPanel');
+  if (root) root.innerHTML = sleepSoundHTML(status, { demo, canListen:canListen(), listening:!!listening, busy });
+  const button = $('babyHush'); if (!button) return;
+  const playing = !!(light?.state?.playing);
+  button.hidden = !(demo || light?.connected);
+  button.textContent = playing ? '🔊 Hush on' : '🔈 Hush';
+  button.setAttribute('aria-pressed', String(playing)); button.classList.toggle('is-on', playing);
+  button.title = playing ? 'Hush is playing on the Sonos. Tap to stop.' : 'Play Hush on the Sonos';
+}
+// iPhone Safari plays the live stream directly; most desktop browsers can't.
+const canListen = () => !demo && !!document.createElement('audio').canPlayType?.('application/vnd.apple.mpegurl');
+
+async function loadStatus() {
+  if (demo) { status = structuredClone(SAMPLE); return render(); }
+  try { status = (await call({ action:'status' })).data; } catch (e) { status = { speakers:null, problem:message(e) }; }
+  render();
+}
+async function loadLight() {
+  if (demo) { light = light || { connected:true, auto:true, state:{ playing:false } }; return render(); }
+  try { light = (await call({ action:'state' })).data; if (status?.state && light?.state) status.state = light.state; render(); } catch { /* keep the last known */ }
+}
+async function act(kind) {
+  if (busy) return;
+  if (demo) { light = { ...light, state:{ ...light?.state, playing:kind === 'start', speakers:3, startedAt:new Date().toISOString(), by:'manual' } }; if (status) status.state = light.state; showNotice(kind === 'start' ? 'Preview: in the household app, Hush would start on the Sonos.' : 'Preview: Hush would stop.'); return render(); }
+  busy = true; render();
+  try {
+    const result = (await call({ action:kind })).data;
+    if (result.already) showNotice('Hush is already playing.');
+    else showNotice(kind === 'start' ? 'Hush is starting on the Sonos. It fades in over 30 seconds.' : 'Hush stopped. Speakers are back how they were.');
+    light = { ...light, connected:true, state:result.state || light?.state };
+    if (status) status.state = result.state || status.state;
+  } catch (e) { showNotice(message(e)); }
+  finally { busy = false; render(); loadLight(); }
+}
+async function saveSettings(change) {
+  if (!status) return;
+  const settings = { ...status.settings, ...change };
+  if (demo) { status.settings = settings; return render(); }
+  try { status = (await call({ action:'settings', settings })).data; light = light && { ...light, auto:status.settings.auto }; }
+  catch (e) { showNotice(message(e)); }
+  render();
+}
+function listen() {
+  if (listening) { listening.pause(); listening.removeAttribute('src'); listening = null; return render(); }
+  const audio = new Audio(`${streamBase()}/${Math.floor(Date.now() / 1000)}/live.m3u8`);
+  audio.addEventListener('error', () => { showNotice('This phone couldn’t play the sleep sound.'); listening = null; render(); });
+  audio.play().catch(() => {}); listening = audio; render();
+}
+
+export function initSleepSound(app, { demo:preview = false } = {}) {
+  demo = preview; call = !demo && app ? httpsCallable(getFunctions(app, config.functionsRegion), 'sleepSoundControl', { timeout:60000 }) : null;
+  const root = $('sleepSoundPanel');
+  root?.addEventListener('click', event => {
+    const jump = event.target.closest('[data-hush-jump]');
+    if (jump) { event.preventDefault(); $(jump.dataset.hushJump)?.scrollIntoView?.({ behavior:'smooth', block:'start' }); return; }
+    const button = event.target.closest('[data-hush]'); if (!button) return;
+    if (button.dataset.hush === 'reload') loadStatus();
+    else if (button.dataset.hush === 'listen') listen();
+    else act(button.dataset.hush);
+  });
+  root?.addEventListener('input', event => { const range = event.target.closest('[data-hush-set="volume"]'); if (range) range.closest('label').querySelector('output').textContent = range.value; });
+  root?.addEventListener('change', event => {
+    const target = event.target;
+    if (target.matches('[data-hush-set="auto"]')) saveSettings({ auto:target.checked });
+    else if (target.matches('[data-hush-set="volume"]')) saveSettings({ volume:Number(target.value) });
+    else if (target.matches('[data-hush-all]')) saveSettings({ players:target.checked ? null : status.speakers.map(p => p.id) });
+    else if (target.matches('[data-hush-speaker]')) {
+      const ids = [...root.querySelectorAll('[data-hush-speaker]:checked')].map(box => box.dataset.hushSpeaker);
+      if (!ids.length) { target.checked = true; showNotice('Choose at least one speaker.'); return; }
+      saveSettings({ players:ids });
+    }
+  });
+  $('babyHush')?.addEventListener('click', () => act(light?.state?.playing ? 'stop' : 'start'));
+  render(); loadLight();
+  // The settings card asks Sonos for the speaker list, so only when it's on screen.
+  if (root && 'IntersectionObserver' in globalThis) {
+    const seen = new IntersectionObserver(entries => { if (entries.some(e => e.isIntersecting)) { seen.disconnect(); loadStatus(); } });
+    seen.observe(root);
+  } else loadStatus();
+  setInterval(() => { if (document.visibilityState === 'visible') loadLight(); }, 60000);
+}

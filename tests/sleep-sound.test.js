@@ -1,0 +1,127 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+const { createSleepSound, plan, cleanSettings, playingHush } = await import('../functions/sleep-sound.js');
+const { streamResponse, playlist, timestampTag, pieceIndex, hushInfo, PIECE_SECONDS } = await import('../functions/sleep-stream.js');
+
+function fakeDb() {
+  const store = new Map();
+  const ref = path => ({ path,
+    async get() { return { exists:store.has(path), data:() => structuredClone(store.get(path)) }; },
+    async set(value, opts) { store.set(path, opts?.merge ? { ...(store.get(path) || {}), ...structuredClone(value) } : structuredClone(value)); } });
+  return { store, doc:ref, async runTransaction(fn) { return fn({ get:r => r.get(), set:(r, v, o) => r.set(v, o) }); } };
+}
+// A small Sonos household: Nursery alone, Kitchen + Living Room grouped and playing music.
+function fakeSonos() {
+  const calls = [], volumes = { nursery:12, kitchen:35, living:30 };
+  let groups = [{ id:'g-nursery', coordinatorId:'nursery', playerIds:['nursery'] }, { id:'g-kitchen', coordinatorId:'kitchen', playerIds:['kitchen', 'living'] }];
+  let playing = null;
+  const api = async (path, { method = 'GET', body } = {}) => {
+    calls.push([method, path, body]);
+    if (path === '/households') return { households:[{ id:'hh1' }] };
+    if (path === '/households/hh1/groups') return { groups, players:[{ id:'nursery', name:'Nursery' }, { id:'kitchen', name:'Kitchen' }, { id:'living', name:'Living Room' }] };
+    let m;
+    if ((m = /^\/players\/(\w+)\/playerVolume$/.exec(path))) { if (method === 'POST') { volumes[m[1]] = body.volume; return {}; } return { volume:volumes[m[1]], muted:false, fixed:false }; }
+    if (path === '/households/hh1/groups/createGroup') {
+      const ids = body.playerIds; groups = [...groups.map(g => ({ ...g, playerIds:g.playerIds.filter(id => !ids.includes(id)) })).filter(g => g.playerIds.length), { id:`g-${ids.join('+')}`, coordinatorId:ids[0], playerIds:ids }];
+      return { group:groups.at(-1) };
+    }
+    if ((m = /^\/groups\/(.+)\/playbackSession$/.exec(path))) return { sessionId:`s-${decodeURIComponent(m[1])}`, sessionCreated:true };
+    if ((m = /^\/playbackSessions\/(.+)\/playbackSession\/loadStreamUrl$/.exec(path))) { playing = { name:body.stationMetadata.name, url:body.streamUrl }; return {}; }
+    if (/\/playbackMetadata$/.test(path)) return playing ? { container:{ name:playing.name, type:'station' }, currentItem:{ track:{ name:playing.name, mediaUrl:playing.url } } } : {};
+    if (/\/playback\/pause$/.test(path)) { playing = null; return {}; }
+    throw new Error(`unexpected ${method} ${path}`);
+  };
+  return { api, calls, volumes, groups:() => groups, setPlaying:p => { playing = p; } };
+}
+const T0 = Date.parse('2026-12-02T19:30:00-05:00');
+
+test('Hush plays on every speaker as one group, at the chosen volume, and stopping puts things back', async () => {
+  const db = fakeDb(), sonos = fakeSonos(); let t = T0;
+  const sound = createSleepSound({ db, sonos:async () => sonos.api, streamBase:'https://fn.example/sleepStream', now:() => t, wait:async () => {} });
+  const status = await sound.status();
+  assert.deepEqual(status.speakers.map(s => s.name), ['Kitchen', 'Living Room', 'Nursery']);
+  assert.deepEqual(status.settings, { auto:true, volume:20, players:null }, 'automatic, volume 20, every speaker by default');
+  const started = await sound.start({ by:'manual' });
+  assert.equal(started.started, true); assert.equal(started.state.speakers, 3);
+  assert.deepEqual(sonos.groups().map(g => g.playerIds), [['nursery', 'kitchen', 'living']], 'one group of all three');
+  assert.deepEqual(sonos.volumes, { nursery:20, kitchen:20, living:20 });
+  const load = sonos.calls.find(c => c[1].endsWith('/loadStreamUrl'));
+  assert.equal(load[2].streamUrl, `https://fn.example/sleepStream/${Math.floor(T0 / 1000)}/live.m3u8`);
+  assert.equal(load[2].playOnCompletion, true);
+  const session = sonos.calls.find(c => c[1].endsWith('/playbackSession'));
+  assert.match(session[2].appId, /^com\.hubertshouse\./);
+  assert.equal((await sound.start()).already, true, 'a second start is ignored');
+  t += 3 * 3600000;
+  const stopped = await sound.stop({ by:'manual' });
+  assert.equal(stopped.stopped, true); assert.equal(stopped.state.playing, false);
+  assert.ok(sonos.calls.some(c => c[1].endsWith('/playback/pause')));
+  assert.deepEqual(sonos.groups().map(g => g.playerIds).sort(), [['kitchen', 'living'], ['nursery']], 'the groups as they were');
+  assert.deepEqual(sonos.volumes, { nursery:12, kitchen:35, living:30 }, 'the volumes as they were');
+});
+
+test('only the chosen speakers, and stopping leaves music alone if someone took over the speakers', async () => {
+  const db = fakeDb(), sonos = fakeSonos();
+  const sound = createSleepSound({ db, sonos:async () => sonos.api, streamBase:'https://fn.example/sleepStream', now:() => T0, wait:async () => {} });
+  await sound.saveSettings({ players:['nursery', 'nope!'], volume:500, auto:false });
+  assert.deepEqual((await sound.read()).settings, { auto:false, volume:60, players:['nursery'] }, 'cleaned: bad ids dropped, volume capped');
+  await sound.start();
+  assert.deepEqual(sonos.groups().find(g => g.playerIds.includes('nursery')).playerIds, ['nursery']);
+  assert.equal(sonos.volumes.kitchen, 35, 'the kitchen is untouched');
+  sonos.setPlaying({ name:'Morning Jazz', url:'https://radio.example/jazz' });
+  const before = sonos.calls.length; await sound.stop();
+  assert.ok(!sonos.calls.slice(before).some(c => c[1].endsWith('/pause')), 'not paused: that is someone’s music now');
+  assert.equal((await sound.read()).state.playing, false);
+});
+
+test('automatic: starts once per sleep, stops when she wakes, and a hand stop keeps it off for that sleep', () => {
+  const on = cleanSettings({}), t = T0, timer = { active:true, uuid:'abc', start:new Date(t - 60000).toISOString() };
+  assert.equal(plan(timer, on, { playing:false }, t), 'start');
+  assert.equal(plan(timer, { ...on, auto:false }, { playing:false }, t), null, 'off');
+  assert.equal(plan(timer, on, { playing:true, startedAt:t - 1000, timerId:'abc' }, t), null, 'already playing');
+  assert.equal(plan(timer, on, { playing:false, timerId:'abc' }, t), null, 'already played for this sleep');
+  assert.equal(plan(timer, on, { playing:false, skippedTimer:'abc' }, t), null, 'turned off by hand during this sleep');
+  assert.equal(plan({ ...timer, uuid:'next' }, on, { playing:false, skippedTimer:'abc' }, t), 'start', 'the next sleep starts it again');
+  assert.equal(plan(timer, on, { playing:false, failedAt:t - 60000 }, t), null, 'Sonos failed a minute ago');
+  assert.equal(plan({ active:false }, on, { playing:true, startedAt:t - 3600000, timerId:'abc' }, t), 'stop', 'she woke');
+  assert.equal(plan({ active:false }, on, { playing:true, startedAt:t - 3600000, timerId:null }, t), null, 'started by hand without a sleep: left on');
+  assert.equal(plan({ active:false }, on, { playing:true, startedAt:t - 20 * 3600000, timerId:'abc' }, t), null, 'long over: the stream ended by itself');
+});
+
+test('reconcile runs the plan against Sonos and never throws', async () => {
+  const db = fakeDb(), sonos = fakeSonos(); let t = T0;
+  const sound = createSleepSound({ db, sonos:async () => sonos.api, streamBase:'https://fn.example/sleepStream', now:() => t, wait:async () => {} });
+  await sound.reconcile({ active:true, uuid:'nap1', start:new Date(t).toISOString() });
+  assert.equal((await sound.read()).state.playing, true);
+  t += 45 * 60000; await sound.reconcile({ active:false });
+  assert.equal((await sound.read()).state.playing, false);
+  await sound.reconcile({ active:true, uuid:'nap1', start:new Date(T0).toISOString() });
+  assert.equal((await sound.read()).state.playing, false, 'the same sleep never restarts it');
+  const broken = createSleepSound({ db:fakeDb(), sonos:async () => { throw new Error('Connect Sonos first'); }, streamBase:'x', now:() => t });
+  assert.equal(await broken.reconcile({ active:true, uuid:'n2' }), null);
+  assert.match((await broken.read()).state.lastError, /Connect Sonos/);
+  assert.equal(playingHush({ container:{ name:'Hush · Hubert’s House' } }), true);
+  assert.equal(playingHush({ container:{ name:'Morning Jazz' }, currentItem:{ track:{ name:'So What' } } }), false);
+});
+
+test('the stream: a live window that starts with the fade-in, then the cycle forever, with continuous timestamps', () => {
+  const start = Math.floor(T0 / 1000);
+  const first = playlist(start, T0);
+  assert.match(first, /^#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:15\n#EXT-X-MEDIA-SEQUENCE:0\n/);
+  assert.deepEqual(first.match(/^\d+\.aac$/gm), ['0.aac', '1.aac', '2.aac'], 'three pieces at the start, so players begin at the fade-in');
+  assert.doesNotMatch(first, /ENDLIST/, 'live: it never ends by itself');
+  const later = playlist(start, T0 + 3600000);
+  const n = Math.floor(3600 / PIECE_SECONDS) + 2;
+  assert.deepEqual(later.match(/^\d+\.aac$/gm), [n - 5, n - 4, n - 3, n - 2, n - 1, n].map(k => `${k}.aac`));
+  assert.equal(pieceIndex(0), 0); assert.equal(pieceIndex(1), 1); assert.equal(pieceIndex(2), 2);
+  assert.equal(pieceIndex(2 + hushInfo.cycle), 2, 'after the cycle it wraps to its start, not the fade-in');
+  const tag = timestampTag(3), pts = tag.readBigUInt64BE(tag.length - 8);
+  assert.equal(tag.subarray(0, 3).toString(), 'ID3'); assert.equal(tag.length, 73);
+  assert.equal(pts, 3n * BigInt(hushInfo.pieceFrames * hushInfo.frameSamples * 90000 / hushInfo.sampleRate));
+  const piece = streamResponse(`/${start}/2.aac`, T0);
+  assert.equal(piece.status, 200); assert.equal(piece.type, 'audio/aac');
+  assert.equal(piece.body[73], 0xff, 'AAC (ADTS) follows the tag');
+  assert.equal(streamResponse(`/sleepStream/${start}/live.m3u8`, T0).status, 200, 'with or without the function name');
+  assert.equal(streamResponse(`/${start}/40.aac`, T0).status, 404, 'not ahead of time');
+  assert.equal(streamResponse(`/${start}/live.m3u8`, T0 + 17 * 3600000).status, 404, 'ends after 16 hours');
+  assert.equal(streamResponse('/../secrets', T0).status, 404);
+});

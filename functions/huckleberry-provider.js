@@ -243,6 +243,8 @@ export function validateBabyWrite(input, now = Date.now()) {
   if (input.notes !== undefined && (typeof input.notes !== 'string' || input.notes.length > 1000)) fail('invalid-argument','Keep notes under 1,000 characters.');
   return {...input,start,end,notes:input.notes?.trim() || ''};
 }
+// The id Huckleberry's sleep timer gets when Hubert's House starts it (see writeHuckleberry).
+export const timerIdFor = (childId, requestId) => createHash('sha256').update(`${childId}/${requestId}/sleep-start`).digest('hex').slice(0,16);
 export async function writeHuckleberry(client, childId, input, timezone, now = Date.now()) {
   const data = validateBabyWrite(input, now), child = id(childId), collection = data.kind.startsWith('sleep') ? 'sleep' : data.kind === 'bottle' ? 'feed' : data.kind === 'pump' ? 'pump' : 'diaper';
   const parent = client.doc(`${collection}/${child}`), hash = createHash('sha256').update(`${child}/${input.requestId}/${data.kind}`).digest('hex');

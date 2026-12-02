@@ -16,6 +16,8 @@ import { createPetLibro, PetLibroError } from './petlibro.js';
 import { createPublix, PublixError, DEFAULT_STORE } from './publix.js';
 import { createHealth } from './service-health.js';
 import { createPush, PushError } from './push.js';
+import { createSleepSound, SleepSoundError } from './sleep-sound.js';
+import { streamResponse } from './sleep-stream.js';
 initializeApp();
 const db = getFirestore();
 const assignments = createAssignmentStore(db);
@@ -32,13 +34,13 @@ function endpoint(handler, extra = {}) {
     catch (error) {
       if (error instanceof HttpsError) throw error;
       if(error instanceof HuckleberryError && error.details?.service==='huckleberry') warn('Huckleberry request rejected',{operation:error.details.operation || 'authentication',reason:error.details.reason,...(error.details.httpStatus !== undefined ? {httpStatus:error.details.httpStatus} : {}),...(error.details.grpcCode !== undefined ? {grpcCode:error.details.grpcCode} : {})});
-      if (error instanceof CalendarError || error instanceof HuckleberryError || error instanceof NewsletterError || error instanceof SmartHomeError || error instanceof LitterRobotError || error instanceof PetLibroError || error instanceof PublixError || error instanceof PushError) throw new HttpsError(error.code,error.message,error instanceof HuckleberryError ? error.details : undefined);
+      if (error instanceof CalendarError || error instanceof HuckleberryError || error instanceof NewsletterError || error instanceof SmartHomeError || error instanceof LitterRobotError || error instanceof PetLibroError || error instanceof PublixError || error instanceof PushError || error instanceof SleepSoundError) throw new HttpsError(error.code,error.message,error instanceof HuckleberryError ? error.details : undefined);
       // Never log request bodies, credentials, calendar data, or raw provider errors.
       throw new HttpsError('unavailable','The connected service is temporarily unavailable. Try again shortly.');
     }
   });
 }
-export const huckleberry = endpoint(createHuckleberryHandler({db,key:() => encryptionKey.value(),health}));
+export const huckleberry = endpoint(createHuckleberryHandler({db,key:() => encryptionKey.value(),health,onSleep:timer => sleepSound.reconcile(timer)}));
 const connectionRef = uid => db.doc(`privateCalendarConnections/${uid}`);
 // Your own Apple connection, or the one another member shares with the household.
 async function connection(uid) {
@@ -190,7 +192,7 @@ async function icloudEventsNow(uid, from, to) {
     return assignments.apply(grouped.flat());
   } catch { return []; } // Not connected or iCloud unavailable: household events still go out.
 }
-const huckleberryHandler = createHuckleberryHandler({ db, key:() => encryptionKey.value(), health });
+const huckleberryHandler = createHuckleberryHandler({ db, key:() => encryptionKey.value(), health, onSleep:timer => sleepSound.reconcile(timer) });
 // ---------- "The world, briefly": headlines, markets and rates ----------
 import { createBriefingService } from './briefing.js';
 const briefingService = createBriefingService({ db });
@@ -446,18 +448,42 @@ export const publix = endpoint(async (_uid, input = {}) => {
 import { APP_URL } from './newsletter.js';
 const push = createPush({ db, subject:APP_URL });
 export const reminders = endpoint((uid, input) => push.handle(uid, input));
-export const pushReminders = onSchedule({ schedule:'*/15 * * * *', timeZone:HOUSE_TZ, region:'us-central1', secrets:[encryptionKey], timeoutSeconds:120, memory:'256MiB', cpu:'gcf_gen1', maxInstances:1 }, async () => {
+export const pushReminders = onSchedule({ schedule:'*/15 * * * *', timeZone:HOUSE_TZ, region:'us-central1', secrets:[encryptionKey], timeoutSeconds:150, memory:'256MiB', cpu:'gcf_gen1', maxInstances:1 }, async () => {
   process.env.TZ = HOUSE_TZ;
   const result = await push.run({ load:async ({ wantBottle }) => {
     const settings = (await db.doc('householdSettings/home').get().catch(() => null))?.data() || {};
     let snapshot = null;
-    if (wantBottle) {
-      // The copy the app saves while it's open, if it's recent; otherwise one light Huckleberry read.
+    const wantSound = await sleepSound.watching().catch(() => false);
+    if (wantBottle || wantSound) {
+      // The copy the app saves while it's open, if it's recent; otherwise one light Huckleberry
+      // read (which also tells the sleep sound about her timer). The sleep sound needs it fresher.
       const saved = (await db.doc('privateBabySnapshots/household-home').get().catch(() => null))?.data();
-      if (saved?.bottles && Date.now() - Date.parse(saved.checkedAt) < 30 * 60000) snapshot = saved;
-      else { const [uid] = await activeMembers(); if (uid) snapshot = await withinTime(huckleberryHandler(uid, { action:'snapshot', light:true }), 25000).then(r => r.value || saved || null).catch(() => saved || null); }
+      if (saved?.bottles && Date.now() - Date.parse(saved.checkedAt) < (wantSound ? 3 : 30) * 60000) { snapshot = saved; if (wantSound) await sleepSound.reconcile(saved.timer); }
+      else { const [uid] = await activeMembers(); if (uid) snapshot = await withinTime(huckleberryHandler(uid, { action:'snapshot', light:true }), 45000).then(r => r.value || saved || null).catch(() => saved || null); }
     }
     return { trash:settings.trash ?? null, bathDays:settings.bathDays ?? null, snapshot };
   } });
   if (result.sent) info('Reminders sent', { sent:result.sent, phones:result.phones, due:result.due });
+});
+
+// ---------- Sleep sound on Sonos ----------
+// "Hush" plays on the speakers while Frankie sleeps (sleep-sound.js); sleepStream serves it
+// to Sonos as a live stream (sleep-stream.js). The stream is public: it is only noise, holds
+// no state and says nothing about the household.
+const sleepStreamURL = () => `https://us-central1-${process.env.GCLOUD_PROJECT || 'huberts-house'}.cloudfunctions.net/sleepStream`;
+const sleepSound = createSleepSound({ db, sonos:() => smartHomeService.sonosClient(), connected:() => smartHomeService.sonosConnected(), streamBase:sleepStreamURL() });
+export const sleepSoundControl = endpoint(async (uid, input = {}) => {
+  if (input.action === 'state') return sleepSound.light();
+  if (input.action === 'status') return sleepSound.status();
+  if (input.action === 'settings') return sleepSound.saveSettings(input.settings);
+  if (input.action === 'start') { const { state } = await sleepSound.read(); return sleepSound.start({ by:'manual', timerId:state.timerId && state.playing ? state.timerId : null }); }
+  if (input.action === 'stop') return sleepSound.stop({ by:'manual' });
+  throw new SleepSoundError('invalid-argument', 'Choose a sleep sound action.');
+}, { timeoutSeconds:60 });
+export const sleepStream = onRequest({ region:'us-central1', timeoutSeconds:30, memory:'256MiB', cpu:'gcf_gen1', concurrency:1, minInstances:0, maxInstances:3, cors:true }, (request, response) => {
+  if (!['GET', 'HEAD'].includes(request.method)) { response.status(405).send('Method not allowed'); return; }
+  const result = streamResponse(request.path);
+  response.status(result.status).set({ 'content-type':result.type, 'cache-control':result.cache, 'accept-ranges':'none' });
+  if (request.method === 'HEAD') { response.set('content-length', String(Buffer.byteLength(result.body))).end(); return; }
+  response.send(result.body);
 });

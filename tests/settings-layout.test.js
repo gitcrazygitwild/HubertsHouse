@@ -10,7 +10,7 @@ test('Settings is grouped, every card sits in one group, and each jump chip name
   assert.deepEqual(groups, ['settingsFrankie', 'settingsHome', 'settingsDevices', 'settingsApp', 'settingsHousehold']);
   assert.deepEqual([...view.querySelectorAll('[data-settings-jump]')].map(a => a.dataset.settingsJump), groups);
   for (const [card, group] of Object.entries({
-    huckleberrySettings:'settingsFrankie', remindersSettings:'settingsFrankie', siriSettings:'settingsFrankie', bathSettings:'settingsFrankie',
+    huckleberrySettings:'settingsFrankie', remindersSettings:'settingsFrankie', sleepSoundSettings:'settingsFrankie', siriSettings:'settingsFrankie', bathSettings:'settingsFrankie',
     birthdaySettings:'settingsHome', trashSettings:'settingsHome', newsletterSettings:'settingsHome',
     litterSettings:'settingsDevices', feederSettings:'settingsDevices', devicesSettings:'settingsDevices',
     installSettings:'settingsApp', healthSettings:'settingsApp'

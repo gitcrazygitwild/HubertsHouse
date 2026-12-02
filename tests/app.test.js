@@ -113,6 +113,7 @@ async function fixture(options = {}) {
   await module('bath-settings.js',['bathPanelHTML','memoryBathStore','initBathDays'],'const esc=escapeHTML;');
   await module('birthdays.js',['sampleBirthdays','birthdayPanelHTML','initBirthdays'],'const esc=escapeHTML;');
   await module('reminders-settings.js',['initReminders','remindersHTML','pushSupport','keyBytes']);
+  await module('sleep-sound-settings.js',['initSleepSound','sleepSoundHTML','nowPlayingText','streamBase']);
   await module('features.js',['startParts','featureParts','startFeatures','showStartupProblems','startupProblemText']);
   if (options.breakPart) { const real = w[options.breakPart]; w[options.breakPart] = () => { const e = new Error('broken on purpose'); e.code = 'invalid-argument'; throw e; }; w.__realPart = real; }
   await module('event-window.js',['connectEventWindow','initDateEditor','wireEventWindow','openEventModal','openTaskModal','persistMovedEvent','updateEventOverlap','defaultCalendar','drawDetailsWhere']);
@@ -1013,5 +1014,21 @@ test('a bottle of 4.25 oz (or any amount) is accepted, and the stepper keeps qua
   for (const id of ['babyLogLeft','babyLogRight']) { const side=doc.getElementById(id); side.disabled=false; side.value='2.1'; assert.equal(side.checkValidity(), true, id); side.disabled=true; }
   doc.getElementById('babyLogForm').dispatchEvent(new w.Event('submit',{cancelable:true})); await settle();
   assert.equal(doc.getElementById('babyLogDialog').open,false); assert.match(doc.getElementById('babyStats').textContent,/4\.25 oz/);
+  assert.deepEqual(errors,[]);
+});
+test('the sleep sound: a Hush button on Today and a settings card with every speaker, in the preview', async t => {
+  const {dom,w,doc,errors}=await fixture(); t.after(() => dom.window.close());
+  const button = doc.getElementById('babyHush');
+  assert.equal(button.hidden, false); assert.equal(button.getAttribute('aria-pressed'), 'false');
+  button.click(); await settle();
+  assert.equal(button.getAttribute('aria-pressed'), 'true'); assert.match(button.textContent, /Hush on/);
+  const panel = doc.getElementById('sleepSoundPanel');
+  assert.deepEqual([...panel.querySelectorAll('.hush-speaker')].map(l => l.textContent.trim()), ['Kitchen', 'Living Room', 'Nursery']);
+  assert.ok(panel.querySelector('[data-hush-all]').checked, 'every speaker by default');
+  assert.ok(panel.querySelector('[data-hush-set="auto"]').checked, 'plays when she falls asleep by default');
+  assert.equal(panel.querySelector('[data-hush-set="volume"]').value, '20');
+  assert.match(panel.textContent, /preview doesn’t play anything/);
+  assert.match(w.nowPlayingText({ playing:true, speakers:3, startedAt:'2026-12-02T19:42:00', by:'auto' }), /^Playing on 3 speakers since .* \(she fell asleep\)\.$/);
+  assert.match(w.sleepSoundHTML({ speakers:null, problem:'Connect Sonos in Settings first.' }), /Connect Sonos first/);
   assert.deepEqual(errors,[]);
 });
