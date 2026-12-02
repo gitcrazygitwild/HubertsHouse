@@ -164,6 +164,9 @@ export function createSmartHome({ db, key, encrypt, decrypt, redirectUri, fetch 
       const tokens = await tokensFor(provider);
       return provider === 'hue' ? hueDevices(tokens, { fetch }) : sonosDevices(tokens, { fetch });
     },
+    // For the sleep sound (sleep-sound.js): a Control API caller with fresh tokens.
+    async sonosClient() { const tokens = await tokensFor('sonos'); return (path, options) => sonosFetch(fetch, tokens, path, options); },
+    async sonosConnected() { return !!(await load('sonos'))?.tokens; },
     async control(provider, command) {
       checkProvider(provider);
       const { path, body } = provider === 'hue' ? hueCommand(command) : sonosCommand(command), tokens = await tokensFor(provider);

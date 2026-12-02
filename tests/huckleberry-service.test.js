@@ -4,7 +4,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { createHuckleberryHandler } from '../functions/huckleberry-service.js';
 import { encryptCredential, decryptCredential } from '../functions/crypto.js';
 import { validTimezone, validateBabyWrite } from '../functions/huckleberry-provider.js';
-function fixture() {
+function fixture(options = {}) {
   const docs = new Map(['parent','another-parent'].map(uid => [`households/home/members/${uid}`,{active:true}]));
   const key = randomBytes(32).toString('base64');
   const snapshot = path => ({id:path.split('/').at(-1),exists:docs.has(path),data:() => structuredClone(docs.get(path))});
@@ -36,8 +36,8 @@ function fixture() {
   let children = [{id:'child-one',name:'Frankie'},{id:'child-two',name:'Other child'}], written = 0, read = 0, authenticated=0;
   const api = {validTimezone,validateBabyWrite,authenticateHuckleberry:async (...args) => {assert.equal(args.length,2,'Timezone is never sent to authentication');authenticated++;return {idToken:'secret-token',refreshToken:'secret-refresh',userId:'account',expiresAt:Date.now()+3600000};},refreshHuckleberry:async session => session,
     huckleberryClient:session => { assert.equal(session.idToken,'secret-token'); return {terminate:async () => {}}; },huckleberryChildren:async () => children,
-    huckleberrySnapshot:async (_client,childId,timezone) => { read++; return {childId,timezone,checkedAt:new Date().toISOString(),sleeps:[]}; },writeHuckleberry:async () => { written++; return {saved:true}; }};
-  const handler = createHuckleberryHandler({db,key:() => key,api});
+    huckleberrySnapshot:async (_client,childId,timezone) => { read++; return {childId,timezone,checkedAt:new Date().toISOString(),sleeps:[],...(options.timer ? {timer:options.timer()} : {})}; },writeHuckleberry:async () => { written++; return {saved:true}; }};
+  const handler = createHuckleberryHandler({db,key:() => key,api,onSleep:options.onSleep});
   return {docs,key,handler,api,db,setChildren:value => {children=value;},counts:() => ({written,read,authenticated})};
 }
 test('invalid time zones fail before login while valid zones do not change authentication',async()=>{
@@ -265,4 +265,23 @@ test('the Huckleberry connection stays open until a recent-logs read has finishe
   terminated = false;
   assert.deepEqual(await handler('parent',{action:'recent'}),{days:7,entries:[]});
   assert.equal(terminated,true,'closed afterwards');
+});
+
+test('the sleep sound hears about Frankie’s timer: sleeps started or stopped here, and every snapshot', async () => {
+  const told = [], timer = { active:true, uuid:'from-the-app', start:new Date().toISOString() };
+  const {handler} = fixture({ onSleep:async t => { told.push(t); }, timer:() => timer });
+  await handler('parent',{action:'connect',email:'test@example.com',password:'password',timezone:'America/New_York'});
+  await handler('parent',{action:'select',childId:'child-one',timezone:'America/New_York'});
+  const requestId = randomUUID(), start = new Date().toISOString();
+  await handler('parent',{action:'write',childId:'child-one',entry:{kind:'sleep-start',start,requestId}});
+  const { timerIdFor } = await import('../functions/huckleberry-provider.js');
+  assert.deepEqual(told.at(-1),{active:true,uuid:timerIdFor('child-one',requestId),start},'the id Huckleberry gives the timer');
+  await handler('parent',{action:'write',childId:'child-one',entry:{kind:'diaper',mode:'pee',start,requestId:randomUUID()}});
+  assert.equal(told.length,1,'other logs say nothing');
+  await handler('parent',{action:'snapshot'}); assert.deepEqual(told.at(-1),timer);
+  await handler('parent',{action:'snapshot'}); assert.equal(told.length,3,'a cached snapshot tells it too');
+  const broken = fixture({ onSleep:async () => { throw new Error('Sonos is down'); }, timer:() => timer });
+  await broken.handler('parent',{action:'connect',email:'test@example.com',password:'password',timezone:'America/New_York'});
+  await broken.handler('parent',{action:'select',childId:'child-one',timezone:'America/New_York'});
+  assert.ok((await broken.handler('parent',{action:'snapshot'})).checkedAt,'a sleep-sound failure never breaks Huckleberry');
 });

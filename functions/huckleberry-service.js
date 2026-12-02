@@ -27,7 +27,11 @@ const changed = () => new provider.HuckleberryError('aborted','The household Huc
 const checkVersion = (current, expected) => {
   if ((current?.version || null) !== (expected?.version || null)) throw changed();
 };
-export function createHuckleberryHandler({ db, key, api = provider, now = Date.now, health = null }) {
+// onSleep(timer): told about Frankie's sleep timer whenever this sees it (a snapshot, or a
+// sleep started or stopped here), for the sleep sound. It never holds a request up for long
+// and its failures never reach the caller.
+export function createHuckleberryHandler({ db, key, api = provider, now = Date.now, health = null, onSleep = null }) {
+  const tell = async timer => { if (!onSleep || !timer) return; try { await Promise.race([onSleep(timer), new Promise(resolve => setTimeout(resolve, 20000))]); } catch { /* the sleep sound is extra */ } };
   // Every call that reaches Huckleberry reports to service health (functions/service-health.js).
   const call = (operation, run) => health ? health.track('huckleberry', () => providerCall(operation, run)) : providerCall(operation, run);
   const publicState = data => data?.credential
@@ -160,13 +164,16 @@ export function createHuckleberryHandler({ db, key, api = provider, now = Date.n
             tx.delete(cacheRef);
           });
         } catch { /* next forced refresh reloads provider data */ }
+        if (input.entry.kind === 'sleep-start' && !result.duplicate) await tell({active:true,uuid:provider.timerIdFor(child,input.entry.requestId),start:input.entry.start});
+        if (input.entry.kind === 'sleep-stop') await tell({active:false});
         return result;
       }
       const cachedDoc = await cacheRef.get(), cachedData = cachedDoc.exists ? cachedDoc.data() : null;
       const cached = cachedData?.childId === child && cachedData.connectionVersion === connection.version ? cachedData : null;
-      if (!input.force && cached && now() - Date.parse(cached.checkedAt) < 120000) return {...cached,connection:publicState(connection)};
+      if (!input.force && cached && now() - Date.parse(cached.checkedAt) < 120000) { await tell(cached.timer); return {...cached,connection:publicState(connection)}; }
       const snapshot = await call('snapshot',() => api.huckleberrySnapshot(client,child,connection.timezone,cached,input.force === true,now(),connection.sweetspotNaps,input.light === true));
       await change(connection,tx => tx.set(cacheRef,{...snapshot,connectionVersion:connection.version}));
+      await tell(snapshot.timer);
       return {...snapshot,connectionVersion:connection.version,connection:publicState(connection)};
     } finally { await client.terminate().catch(() => {}); }
   };

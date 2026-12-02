@@ -20,6 +20,7 @@ import { initTrashDays, memoryTrashStore } from './trash-settings.js';
 import { initBirthdays } from './birthdays.js';
 import { demoMealStore } from './demo.js';
 import { initReminders } from './reminders-settings.js';
+import { initSleepSound } from './sleep-sound-settings.js';
 
 const describe = error => String(error?.code || error?.name || 'error').replace(/^[a-z]+\//, '');
 
@@ -59,6 +60,7 @@ export function featureParts({ app = null, db = null, demo = false, startUpgrade
     ['Bath days', () => initBathDays({ store:demo ? memoryBathStore() : settingsStore(db), onChange:bathChanged })],
     ['Trash days', () => initTrashDays({ store:demo ? memoryTrashStore() : trashStore(db), onChange:bathChanged })],
     ['Reminders', () => initReminders(app, { demo })],
+    ['Sleep sound', () => initSleepSound(app, { demo })],
     ['Connections', () => initHealth({ store:demo ? memoryHealthStore(sampleHealth()) : healthStore(db) })]
   ];
 }
