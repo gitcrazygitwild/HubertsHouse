@@ -30,31 +30,48 @@ export const isPlaying = (state, now) => state?.playing === true && now - (state
 // Is what's playing on the group still Hush? (Unknown counts as yes.)
 export const playingHush = meta => !meta || !JSON.stringify(meta).match(/"(name|mediaUrl|objectId)"/) || /sleepStream|Hush/.test(JSON.stringify(meta));
 
-// What the automatic mode should do for a sleep timer, given the saved state.
-export function plan(timer, settings, state, now) {
-  if (!settings.auto || !timer) return null;
-  const playing = isPlaying(state, now);
-  if (timer.active) {
-    if (playing || !timer.uuid) return null;
-    if ([state?.timerId, state?.skippedTimer].includes(timer.uuid)) return null;           // once per sleep
-    if (timer.start && now - Date.parse(timer.start) > 12 * 3600000) return null;
-    if (state?.failedAt && now - state.failedAt < 5 * 60000) return null;                  // Sonos was unreachable a moment ago
-    return 'start';
-  }
-  return playing && state.timerId ? 'stop' : null;                                          // she woke: stop what a sleep started
+// Is this timer the sleep we saved? The id alone isn't enough: the Huckleberry app may leave
+// the last timer's id in place (or none) when it starts a new one. So the start time counts
+// too, and a timer that started after `after` (when Hush started or was stopped) is a new sleep.
+export function sameSleep(timer, id, start, after) {
+  if (id == null || (timer.uuid || '') !== id) return false;
+  const at = Date.parse(timer.start || '');
+  if (!Number.isFinite(at)) return true;
+  if (after && at > after + 60000) return false;
+  return !start || Math.abs(at - start) < 120000;
 }
+const sleepOf = timer => ({ timerId:timer?.uuid || '', timerStart:Date.parse(timer?.start || '') || null });
+
+// What the automatic mode should do for a sleep timer, given the saved state, and why.
+export function decide(timer, settings, state, now) {
+  if (!timer) return { action:null, why:null };
+  const playing = isPlaying(state, now);
+  if (!settings.auto) return { action:null, why:'manual' };
+  if (timer.active) {
+    if (playing) return { action:null, why:'playing' };
+    if (!timer.uuid && !timer.start) return { action:null, why:'unknown' };
+    if (sameSleep(timer, state?.skippedTimer, state?.skippedStart, state?.stoppedAt)) return { action:null, why:'skipped' };   // stopped by hand this sleep
+    if (sameSleep(timer, state?.timerId, state?.timerStart, state?.startedAt)) return { action:null, why:'once' };              // once per sleep
+    if (timer.start && now - Date.parse(timer.start) > 12 * 3600000) return { action:null, why:'old' };
+    if (state?.failedAt && now - state.failedAt < 5 * 60000) return { action:null, why:'retry' };             // Sonos was unreachable a moment ago
+    return { action:'start', why:'asleep' };
+  }
+  return playing && state.timerId != null ? { action:'stop', why:'awake' } : { action:null, why:'awake' }; // she woke: stop what a sleep started
+}
+export const plan = (timer, settings, state, now) => decide(timer, settings, state, now).action;
 
 // db: Firestore; sonos(): resolves to call(path, { method, body }) for the Sonos Control API
 // (smart-home.js); streamBase: the sleepStream function's URL.
 export function createSleepSound({ db, sonos, streamBase, connected = async () => true, now = Date.now, wait = ms => new Promise(resolve => setTimeout(resolve, ms)) }) {
   const ref = db.doc('privateSleepSound/home');
-  async function read() { const data = (await ref.get()).data() || {}; return { settings:cleanSettings(data.settings || {}), state:data.state || { playing:false } }; }
+  async function read() { const data = (await ref.get()).data() || {}; return { settings:cleanSettings(data.settings || {}), state:data.state || { playing:false }, seen:data.seen || null }; }
   const save = state => ref.set({ state }, { merge:true });
   async function household(api) {
     const { households = [] } = await api('/households');
     if (!households[0]?.id) fail('failed-precondition', 'Sonos didn’t list any speakers for this account.');
     return households[0].id;
   }
+  const publicSeen = seen => seen ? { at:seen.at, active:!!seen.active, why:seen.why || null } : null;
   const publicState = (state, t) => ({ playing:isPlaying(state, t), startedAt:state.startedAt || null, by:state.by || null, speakers:state.playerIds?.length || 0, volume:state.volume ?? null, lastError:state.lastError || null, stoppedAt:state.stoppedAt || null });
   // Every speaker in the group to this volume; if Sonos refuses them one by one, the group
   // volume instead. Returns how many speakers took it (players with a fixed volume never do).
@@ -65,7 +82,8 @@ export function createSleepSound({ db, sonos, streamBase, connected = async () =
     return api(`/groups/${enc(groupId)}/groupVolume`, { method:'POST', body:{ volume } }).then(() => ids.length, () => 0);
   }
 
-  async function start({ by = 'manual', timerId = null } = {}) {
+  // timer: the sleep it plays for (stops when that sleep ends), or none for a plain manual start.
+  async function start({ by = 'manual', timer = null } = {}) {
     const t = now();
     // One start at a time, even if two phones ask at once.
     const claimed = await db.runTransaction(async tx => {
@@ -74,7 +92,10 @@ export function createSleepSound({ db, sonos, streamBase, connected = async () =
       tx.set(ref, { state:{ ...state, starting:t } }, { merge:true }); return true;
     });
     if (!claimed) return { started:false, already:true };
-    const { settings, state } = await read();
+    const { settings, state, seen } = await read();
+    // Started by hand while Frankie sleeps: treat it as that sleep's, so it stops when she wakes.
+    if (!timer && seen?.active && t - seen.at < 10 * 60000) timer = seen;
+    const sleep = timer ? sleepOf(timer) : { timerId:null, timerStart:null };
     try {
       const api = await sonos(), home = await household(api);
       const { groups = [], players = [] } = await api(`/households/${enc(home)}/groups`);
@@ -91,7 +112,7 @@ export function createSleepSound({ db, sonos, streamBase, connected = async () =
       if (!sessionId) fail('unavailable', 'Sonos didn’t start a session. Try again.');
       await api(`/playbackSessions/${enc(sessionId)}/playbackSession/loadStreamUrl`, { method:'POST', body:{ streamUrl, playOnCompletion:true, stationMetadata:{ name:streamName } } });
       const took = await applyVolume(api, group.id, ids, settings.volume);
-      const next = { playing:true, startedAt, by, timerId, volume:settings.volume, skippedTimer:state.skippedTimer || null, household:home, groupId:group.id, playerIds:ids, before, starting:null, failedAt:null,
+      const next = { playing:true, startedAt, by, volume:settings.volume, ...sleep, skippedTimer:state.skippedTimer ?? null, skippedStart:state.skippedStart ?? null, household:home, groupId:group.id, playerIds:ids, before, starting:null, failedAt:null,
         lastError:took ? null : 'Hush is playing, but Sonos wouldn’t change the volume. Use the Sonos app to set it.' };
       await ref.set({ state:next });
       return { started:true, state:publicState(next, startedAt) };
@@ -103,7 +124,8 @@ export function createSleepSound({ db, sonos, streamBase, connected = async () =
 
   async function stop({ by = 'manual' } = {}) {
     const t = now(), { state } = await read();
-    const done = { ...state, playing:false, starting:null, stoppedAt:t, stoppedBy:by, skippedTimer:by === 'manual' && state.timerId ? state.timerId : state.skippedTimer || null };
+    const skip = by === 'manual' && state.timerId != null && isPlaying(state, t);
+    const done = { ...state, playing:false, starting:null, stoppedAt:t, stoppedBy:by, skippedTimer:skip ? state.timerId : state.skippedTimer ?? null, skippedStart:skip ? state.timerStart ?? null : state.skippedStart ?? null };
     if (!isPlaying(state, t)) { await save(done); return { stopped:false, state:publicState(done, t) }; }
     const api = await sonos();
     const { groups = [] } = await api(`/households/${enc(state.household)}/groups`).catch(() => ({ groups:[] }));
@@ -141,16 +163,16 @@ export function createSleepSound({ db, sonos, streamBase, connected = async () =
   return {
     read, setVolume,
     // For Today's button: no Sonos calls, just what's saved.
-    async light() { const t = now(), { settings, state } = await read(); return { connected:await connected().catch(() => false), auto:settings.auto, state:publicState(state, t) }; },
+    async light() { const t = now(), { settings, state, seen } = await read(); return { connected:await connected().catch(() => false), auto:settings.auto, state:publicState(state, t), seen:publicSeen(seen) }; },
     async status() {
-      const t = now(), { settings, state } = await read();
+      const t = now(), { settings, state, seen } = await read();
       let speakers = null, problem = null;
       try {
         const api = await sonos(), home = await household(api);
         const { players = [] } = await api(`/households/${enc(home)}/groups`);
         speakers = players.map(p => ({ id:String(p.id), name:String(p.name || 'Speaker').slice(0, 60) })).sort((a, b) => a.name.localeCompare(b.name));
       } catch (error) { problem = error?.message || 'Sonos didn’t answer.'; }
-      return { settings, state:publicState(state, t), speakers, problem };
+      return { settings, state:publicState(state, t), seen:publicSeen(seen), speakers, problem };
     },
     async saveSettings(input) {
       const settings = cleanSettings(input), { state } = await read();
@@ -161,13 +183,18 @@ export function createSleepSound({ db, sonos, streamBase, connected = async () =
     },
     start, stop,
     // Called with Huckleberry's sleep timer whenever Hubert's House sees it. Never throws.
+    // Notes what it saw and why (Settings shows it), so "why is it off?" has an answer.
     async reconcile(timer) {
+      if (!timer) return null;
+      let why = null;
       try {
-        const { settings, state } = await read(), action = plan(timer, settings, state, now());
-        if (action === 'start') return await start({ by:'auto', timerId:timer.uuid });
-        if (action === 'stop') return await stop({ by:'auto' });
+        const { settings, state } = await read(), choice = decide(timer, settings, state, now());
+        why = choice.why;
+        if (choice.action === 'start') return await start({ by:'auto', timer });
+        if (choice.action === 'stop') return await stop({ by:'auto' });
         return null;
-      } catch { return null; }
+      } catch { why = 'failed'; return null; }
+      finally { await ref.set({ seen:{ at:now(), active:timer.active === true, uuid:timer.uuid || '', start:timer.start || null, why } }, { merge:true }).catch(() => {}); }
     },
     // Should the 2-minute job (sleepSoundWatch) look at Frankie's timer?
     async watching() { const { settings, state } = await read(); return (settings.auto || isPlaying(state, now())) && await connected().catch(() => false); }

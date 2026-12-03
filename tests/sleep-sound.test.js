@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-const { createSleepSound, plan, cleanSettings, playingHush } = await import('../functions/sleep-sound.js');
+const { createSleepSound, plan, cleanSettings, playingHush, sameSleep } = await import('../functions/sleep-sound.js');
 const { streamResponse, playlist, timestampTag, pieceIndex, hushInfo, PIECE_SECONDS } = await import('../functions/sleep-stream.js');
 
 function fakeDb() {
@@ -118,6 +118,43 @@ test('automatic: starts once per sleep, stops when she wakes, and a hand stop ke
   assert.equal(plan({ active:false }, on, { playing:true, startedAt:t - 3600000, timerId:'abc' }, t), 'stop', 'she woke');
   assert.equal(plan({ active:false }, on, { playing:true, startedAt:t - 3600000, timerId:null }, t), null, 'started by hand without a sleep: left on');
   assert.equal(plan({ active:false }, on, { playing:true, startedAt:t - 20 * 3600000, timerId:'abc' }, t), null, 'long over: the stream ended by itself');
+  assert.equal(sameSleep({ uuid:'abc', start:new Date(t).toISOString() }, 'abc', t + 30000), true, 'seconds apart: the same sleep');
+  assert.equal(sameSleep({ uuid:'abc', start:new Date(t).toISOString() }, 'abc', t - 3600000), false, 'an hour apart: another sleep');
+});
+
+test('a new sleep is new even when the Huckleberry app keeps the last timer’s id, or gives none', async () => {
+  const db = fakeDb(), sonos = fakeSonos(); let t = T0;
+  const sound = createSleepSound({ db, sonos:async () => sonos.api, streamBase:'https://fn.example/sleepStream', now:() => t, wait:async () => {} });
+  const nap = start => ({ active:true, uuid:'same-old-id', start:new Date(start).toISOString() });
+  await sound.reconcile(nap(t - 60000));
+  assert.equal((await sound.read()).state.playing, true, 'first nap');
+  t += 40 * 60000; await sound.reconcile({ active:false, uuid:'same-old-id' });
+  assert.equal((await sound.read()).state.playing, false, 'she woke');
+  t += 2 * 3600000; await sound.reconcile(nap(t - 30000));
+  assert.equal((await sound.read()).state.playing, true, 'the next nap, same id, later start: plays');
+  await sound.stop();                                                                       // stopped by hand
+  t += 5 * 60000; await sound.reconcile(nap(t - 5 * 60000 - 30000));
+  assert.equal((await sound.read()).state.playing, false, 'same nap after a hand stop: stays off');
+  assert.equal((await sound.read()).seen.why, 'skipped', 'and says why');
+  t += 3 * 3600000; await sound.reconcile({ active:false, uuid:'same-old-id' });
+  assert.equal((await sound.read()).seen.why, 'awake');
+  await sound.reconcile({ active:true, uuid:'', start:new Date(t).toISOString() });
+  assert.equal((await sound.read()).state.playing, true, 'no id at all: the start time is enough');
+});
+
+test('Play now during a sleep belongs to that sleep, so it stops when she wakes', async () => {
+  const db = fakeDb(), sonos = fakeSonos(); let t = T0;
+  const sound = createSleepSound({ db, sonos:async () => sonos.api, streamBase:'https://fn.example/sleepStream', now:() => t, wait:async () => {} });
+  await sound.saveSettings({ auto:false });
+  await sound.reconcile({ active:true, uuid:'n1', start:new Date(t - 600000).toISOString() });
+  assert.equal((await sound.read()).seen.why, 'manual');
+  await sound.saveSettings({ auto:true });
+  await sound.start({ by:'manual' });
+  assert.equal((await sound.read()).state.timerId, 'n1');
+  t += 3600000; await sound.reconcile({ active:false, uuid:'n1' });
+  assert.equal((await sound.read()).state.playing, false);
+  const light = await sound.light();
+  assert.deepEqual(Object.keys(light.seen).sort(), ['active', 'at', 'why'], 'only what the card needs');
 });
 
 test('reconcile runs the plan against Sonos and never throws', async () => {

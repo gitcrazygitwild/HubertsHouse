@@ -474,7 +474,7 @@ export const sleepSoundControl = endpoint(async (uid, input = {}) => {
   if (input.action === 'state') return sleepSound.light();
   if (input.action === 'status') return sleepSound.status();
   if (input.action === 'settings') return sleepSound.saveSettings(input.settings);
-  if (input.action === 'start') { const { state } = await sleepSound.read(); return sleepSound.start({ by:'manual', timerId:state.timerId && state.playing ? state.timerId : null }); }
+  if (input.action === 'start') return sleepSound.start({ by:'manual' });
   if (input.action === 'stop') return sleepSound.stop({ by:'manual' });
   throw new SleepSoundError('invalid-argument', 'Choose a sleep sound action.');
 }, { timeoutSeconds:60 });
