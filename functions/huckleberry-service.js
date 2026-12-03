@@ -74,7 +74,7 @@ export function createHuckleberryHandler({ db, key, api = provider, now = Date.n
     const member = await db.doc(`households/home/members/${uid}`).get();
     if (!member.exists || member.data().active !== true) throw new provider.HuckleberryError('permission-denied','This account is not a member of the household.');
     const action = input.action;
-    if (!['status','connect','select','snapshot','write','recent','change','disconnect','rewind','rewind-status','restore'].includes(action)) throw new provider.HuckleberryError('invalid-argument','Choose a Huckleberry action.');
+    if (!['status','connect','select','snapshot','write','recent','change','disconnect','rewind','rewind-status','restore','timer'].includes(action)) throw new provider.HuckleberryError('invalid-argument','Choose a Huckleberry action.');
     const connectTimezone = action === 'connect' ? api.validTimezone(input.timezone) : null;
     const connection = await loadShared(!['connect','disconnect'].includes(action)), cacheRef = sharedCache();
     if (input.connectionVersion !== undefined && input.connectionVersion !== (connection?.version || null)) throw changed();
@@ -102,8 +102,10 @@ export function createHuckleberryHandler({ db, key, api = provider, now = Date.n
         await change(connection,(tx,ref) => { tx.set(ref,data); tx.delete(cacheRef); });
         return publicState(data);
       }
-      // Refreshes cannot resurrect a disconnected or replaced connection.
-      await change(connection,(tx,ref) => tx.update(ref,{credential:encryptCredential(session,key(),SHARED_OWNER)}));
+      // Refreshes cannot resurrect a disconnected or replaced connection. (The 2-minute timer
+      // check skips the save when the session didn't need refreshing.)
+      const stored = action === 'timer' ? decryptCredential(connection.credential,key(),SHARED_OWNER) : null;
+      if (!stored || stored.idToken !== session.idToken) await change(connection,(tx,ref) => tx.update(ref,{credential:encryptCredential(session,key(),SHARED_OWNER)}));
       if (action === 'select') {
         const children = await call('children',() => api.huckleberryChildren(client,session.userId));
         if (!children.some(child => child.id === input.childId)) throw new provider.HuckleberryError('permission-denied','Choose a child in the household Huckleberry account.');
@@ -120,6 +122,8 @@ export function createHuckleberryHandler({ db, key, api = provider, now = Date.n
       // `return await`: a bare `return` would let the finally below close the client while
       // the queries are still running ("The client has already been terminated").
       if (action === 'recent') return await call('recent',() => api.huckleberryRecent(client,child,now()));
+      // Only her sleep timer, for the sleep sound (a sleep started in the Huckleberry app).
+      if (action === 'timer') { const timer = await call('timer',() => api.huckleberryTimer(client,child)); await tell(timer); return {timer}; }
       if (action === 'rewind') {
         // Copy first, then remove: if removing fails, the copies are still here to restore.
         if ((await rewindRef.get()).exists) throw new provider.HuckleberryError('failed-precondition','A missed-nap recovery is already in progress. Finish it or put the sleeps back first.');

@@ -191,6 +191,10 @@ export function readBirthdate(details = {}) {
 }
 // `light` (Siri) reuses cached history when there is any, so a voice log stays fast;
 // the app refreshes the full history on its next load.
+// Frankie's sleep timer as Huckleberry keeps it on the child's sleep document.
+export const readTimer = (sleep = {}) => ({active:sleep.timer?.active === true,paused:sleep.timer?.paused === true,start:iso(sleep.timer?.timerStartTime),end:iso(sleep.timer?.timerEndTime),uuid:String(sleep.timer?.uuid || '')});
+// Just the timer: one document read, for the sleep sound's 2-minute check.
+export async function huckleberryTimer(client, childId) { return readTimer((await client.doc(`sleep/${id(childId)}`).get()).data() || {}); }
 export async function huckleberrySnapshot(client, childId, timezone, cached, forceHistory = false, now = Date.now(), napPlan = DEFAULT_NAP_PLAN, light = false) {
   const child = id(childId);
   const [profile, sleepDoc, feedDoc, diaperDoc, pumpDoc] = await Promise.all(['childs','sleep','feed','diaper','pump'].map(collection => client.doc(`${collection}/${child}`).get()));
@@ -217,7 +221,7 @@ export async function huckleberrySnapshot(client, childId, timezone, cached, for
   const sweetspot = chooseSweetspot(details.sweetspot || {}, napPlan);
   const bottle = feed.prefs?.lastBottle, change = diaper.prefs?.lastDiaper;
   return {childId:child,name:String(details.childsName || 'Baby').slice(0,100),birthdate:readBirthdate(details),timezone,checkedAt:new Date(now).toISOString(),historyCheckedAt,historyComplete,feedsComplete,historyDays:HISTORY_DAYS,sleeps,bottles,pumps,
-    timer:{active:sleep.timer?.active === true,paused:sleep.timer?.paused === true,start:iso(sleep.timer?.timerStartTime),end:iso(sleep.timer?.timerEndTime),uuid:String(sleep.timer?.uuid || '')},
+    timer:readTimer(sleep),
     sweetspot,
     lastBottle:bottle ? {time:iso(bottle.start),amount:Number.isFinite(bottle.bottleAmount) ? bottle.bottleAmount : null,units:bottle.bottleUnits === 'oz' ? 'oz' : 'ml',type:String(bottle.bottleType || 'Bottle').slice(0,60)} : null,
     lastDiaper:change ? {time:iso(change.start),mode:['pee','poo','both','dry'].includes(change.mode) ? change.mode : 'diaper'} : null};
