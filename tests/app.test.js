@@ -1029,6 +1029,9 @@ test('the sleep sound: a Hush button on Today and a settings card with every spe
   assert.equal(panel.querySelector('[data-hush-set="volume"]').value, '20');
   assert.match(panel.textContent, /preview doesn’t play anything/);
   assert.match(w.nowPlayingText({ playing:true, speakers:3, startedAt:'2026-12-02T19:42:00', by:'auto' }), /^Playing on 3 speakers since .* \(she fell asleep\)\.$/);
+  const now = Date.parse('2026-12-03T14:00:00');
+  assert.equal(w.nowPlayingText({ playing:false }, { at:now - 60000, why:'skipped' }, now), 'Off right now. It was stopped by hand during this sleep, so it stays off until her next one.');
+  assert.match(w.nowPlayingText({ playing:false }, { at:now - 3600000, why:'awake' }, now), /^Off right now\. Huckleberry shows no sleep timer running\. Last heard from Huckleberry at /);
   assert.match(w.sleepSoundHTML({ speakers:null, problem:'Connect Sonos in Settings first.' }), /Connect Sonos first/);
   assert.deepEqual(errors,[]);
 });

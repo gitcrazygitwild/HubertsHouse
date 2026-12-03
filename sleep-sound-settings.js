@@ -14,10 +14,22 @@ let call = null, demo = false, status = null, light = null, busy = false, listen
 const message = e => e?.code === 'functions/not-found' ? 'The sleep sound is still deploying. Try again in a few minutes.' : e?.message || 'Sonos couldn’t be reached. Try again shortly.';
 const needsSonos = text => /Connect Sonos|app details|Add the Sonos/i.test(text || '');
 
-export function nowPlayingText(state) {
+// Why it's off, from the last time the server looked at Frankie's sleep timer.
+const WHY = {
+  awake:'Huckleberry shows no sleep timer running.',
+  skipped:'It was stopped by hand during this sleep, so it stays off until her next one.',
+  once:'It already played during this sleep.',
+  manual:'Playing automatically is off.',
+  old:'This sleep timer started more than 12 hours ago.',
+  unknown:'Huckleberry’s sleep timer had nothing to go on.',
+  failed:'Sonos didn’t start it.'
+};
+export function nowPlayingText(state, seen = null, now = Date.now()) {
   if (state?.playing) return `Playing on ${state.speakers === 1 ? 'one speaker' : `${state.speakers || 'your'} speakers`} since ${at(state.startedAt)}${state.by === 'auto' ? ' (she fell asleep)' : ''}.`;
-  if (state?.lastError) return `Last try didn’t work: ${state.lastError}`;
-  return 'Off right now.';
+  if (state?.lastError && (!seen || ['retry', 'failed', 'asleep'].includes(seen.why))) return `Last try didn’t work: ${state.lastError}`;
+  const why = WHY[seen?.why] ? ` ${WHY[seen.why]}` : '';
+  const stale = seen?.at && now - seen.at > 10 * 60000 ? ` Last heard from Huckleberry at ${at(seen.at)}.` : '';
+  return `Off right now.${why}${stale}`;
 }
 export function sleepSoundHTML(s, { demo:preview = false, canListen = false, listening:on = false, busy:wait = false } = {}) {
   if (!s) return '<p class="tiny muted">Checking the speakers…</p>';
@@ -25,7 +37,7 @@ export function sleepSoundHTML(s, { demo:preview = false, canListen = false, lis
     ? '<p class="tiny">Connect Sonos first, under <a href="#settingsDevices" data-hush-jump="devicesSettings">Philips Hue and Sonos</a>. Then this card lists your speakers.</p>'
     : `<p class="tiny">Sonos didn’t answer: ${esc(s.problem || 'try again shortly.')}</p><button type="button" class="btn" data-hush="reload">Try again</button>`;
   const off = wait ? ' disabled' : '', all = !s.settings.players, chosen = new Set(s.settings.players || []);
-  return `<div class="hush-now${s.state.playing ? ' is-playing' : ''}"><span class="hush-dot" aria-hidden="true"></span><span class="hush-status" role="status">${esc(nowPlayingText(s.state))}</span>
+  return `<div class="hush-now${s.state.playing ? ' is-playing' : ''}"><span class="hush-dot" aria-hidden="true"></span><span class="hush-status" role="status">${esc(nowPlayingText(s.state, s.seen))}</span>
       <button type="button" class="btn${s.state.playing ? '' : ' btn-primary'}" data-hush="${s.state.playing ? 'stop' : 'start'}"${off}>${s.state.playing ? '■ Stop' : '▶ Play now'}</button></div>
     <label class="push-choice hush-auto"><input type="checkbox" data-hush-set="auto"${s.settings.auto ? ' checked' : ''}${off} /><span><strong>Play when Frankie falls asleep</strong><small>Starts when a sleep starts (here, by Siri or in Huckleberry) and stops when she wakes</small></span></label>
     <label class="hush-volume"><span>Volume <output>${s.settings.volume}</output></span><input type="range" min="5" max="60" step="1" value="${s.settings.volume}" data-hush-set="volume" aria-label="Sleep sound volume"${off} /></label>
@@ -56,7 +68,7 @@ async function loadStatus() {
 }
 async function loadLight() {
   if (demo) { light = light || { connected:true, auto:true, state:{ playing:false } }; return render(); }
-  try { light = (await call({ action:'state' })).data; if (status?.state && light?.state) status.state = light.state; render(); } catch { /* keep the last known */ }
+  try { light = (await call({ action:'state' })).data; if (status?.state && light?.state) { status.state = light.state; status.seen = light.seen; } render(); } catch { /* keep the last known */ }
 }
 async function act(kind) {
   if (busy) return;
