@@ -208,7 +208,7 @@ Once Sonos is connected, **Settings → Frankie → Sleep sound on the Sonos** p
 - **The control** is `sleepSoundControl` (`functions/sleep-sound.js`), with settings and state in server-only `privateSleepSound/home`.
   - **Start:** it notes each chosen speaker's group and volume, groups the speakers, sets the volume, then creates a playback session and loads the stream.
   - **Stop:** it turns the volume down in two steps, pauses, and puts the groups and volumes back. If someone has started playing something else on those speakers, stop leaves it alone.
-- **Automatic:** the Huckleberry handler reports Frankie's sleep timer (`onSleep`) when a sleep starts or stops in Hubert's House or by Siri, and on every snapshot. The app refreshes every minute while open, and the 15-minute reminders job checks the timer too, so a sleep started in the Huckleberry app is noticed within about a minute when the app is open, or within 15 minutes otherwise. It plays once per sleep. Stopping it by hand during a sleep keeps it off until the next one.
+- **Automatic:** the Huckleberry handler reports Frankie's sleep timer (`onSleep`) when a sleep starts or stops in Hubert's House or by Siri, and on every snapshot. The `sleepSoundWatch` job also reads just her sleep timer every 2 minutes while the sleep sound is on automatic (or playing) and Sonos is connected (one Huckleberry document read; the sign-in is only saved again when it was refreshed). So a sleep started or stopped in the Huckleberry app turns Hush on or off within about 2 minutes, with nobody opening Hubert's House. It plays once per sleep. Stopping it by hand during a sleep keeps it off until the next one.
 
 ## 7. Birthdays from Apple Contacts (optional)
 

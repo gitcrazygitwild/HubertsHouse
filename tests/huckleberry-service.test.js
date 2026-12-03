@@ -285,3 +285,24 @@ test('the sleep sound hears about Frankie’s timer: sleeps started or stopped h
   await broken.handler('parent',{action:'select',childId:'child-one',timezone:'America/New_York'});
   assert.ok((await broken.handler('parent',{action:'snapshot'})).checkedAt,'a sleep-sound failure never breaks Huckleberry');
 });
+
+test('the 2-minute sleep sound check reads only her timer, tells the sleep sound, and leaves the saved sign-in alone', async () => {
+  const told = [], timer = { active:true, paused:false, start:new Date().toISOString(), end:null, uuid:'from-the-app' };
+  const {handler,api,docs,counts} = fixture({ onSleep:async t => { told.push(t); } });
+  await handler('parent',{action:'connect',email:'test@example.com',password:'password',timezone:'America/New_York'});
+  await handler('parent',{action:'select',childId:'child-one',timezone:'America/New_York'});
+  let asked = null; api.huckleberryTimer = async (_client, child) => { asked = child; return timer; };
+  const saved = JSON.stringify(docs.get('privateHuckleberryConnections/household-home'));
+  assert.deepEqual(await handler('parent',{action:'timer'}),{timer});
+  assert.equal(asked,'child-one'); assert.deepEqual(told,[timer]);
+  assert.equal(counts().read,0,'no snapshot, no history');
+  assert.equal(JSON.stringify(docs.get('privateHuckleberryConnections/household-home')),saved,'nothing rewritten every 2 minutes');
+});
+
+test('huckleberryTimer reads the child’s sleep document only', async () => {
+  const { huckleberryTimer } = await import('../functions/huckleberry-provider.js');
+  const paths = [], client = { doc:path => ({ get:async () => { paths.push(path); return { data:() => ({ timer:{ active:true, paused:false, timerStartTime:1764720000000, uuid:'abc' } }) }; } }) };
+  const timer = await huckleberryTimer(client, 'child-one');
+  assert.deepEqual(paths, ['sleep/child-one']);
+  assert.equal(timer.active, true); assert.equal(timer.uuid, 'abc'); assert.equal(timer.start, new Date(1764720000000).toISOString());
+});

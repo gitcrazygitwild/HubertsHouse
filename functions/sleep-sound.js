@@ -169,7 +169,7 @@ export function createSleepSound({ db, sonos, streamBase, connected = async () =
         return null;
       } catch { return null; }
     },
-    // Should the 15-minute job look at Frankie's timer for this?
+    // Should the 2-minute job (sleepSoundWatch) look at Frankie's timer?
     async watching() { const { settings, state } = await read(); return (settings.auto || isPlaying(state, now())) && await connected().catch(() => false); }
   };
 }

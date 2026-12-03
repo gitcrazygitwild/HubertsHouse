@@ -453,12 +453,10 @@ export const pushReminders = onSchedule({ schedule:'*/15 * * * *', timeZone:HOUS
   const result = await push.run({ load:async ({ wantBottle }) => {
     const settings = (await db.doc('householdSettings/home').get().catch(() => null))?.data() || {};
     let snapshot = null;
-    const wantSound = await sleepSound.watching().catch(() => false);
-    if (wantBottle || wantSound) {
-      // The copy the app saves while it's open, if it's recent; otherwise one light Huckleberry
-      // read (which also tells the sleep sound about her timer). The sleep sound needs it fresher.
+    if (wantBottle) {
+      // The copy the app saves while it's open, if it's recent; otherwise one light Huckleberry read.
       const saved = (await db.doc('privateBabySnapshots/household-home').get().catch(() => null))?.data();
-      if (saved?.bottles && Date.now() - Date.parse(saved.checkedAt) < (wantSound ? 3 : 30) * 60000) { snapshot = saved; if (wantSound) await sleepSound.reconcile(saved.timer); }
+      if (saved?.bottles && Date.now() - Date.parse(saved.checkedAt) < 30 * 60000) snapshot = saved;
       else { const [uid] = await activeMembers(); if (uid) snapshot = await withinTime(huckleberryHandler(uid, { action:'snapshot', light:true }), 45000).then(r => r.value || saved || null).catch(() => saved || null); }
     }
     return { trash:settings.trash ?? null, bathDays:settings.bathDays ?? null, snapshot };
@@ -486,4 +484,12 @@ export const sleepStream = onRequest({ region:'us-central1', timeoutSeconds:30, 
   response.status(result.status).set({ 'content-type':result.type, 'cache-control':result.cache, 'accept-ranges':'none' });
   if (request.method === 'HEAD') { response.set('content-length', String(Buffer.byteLength(result.body))).end(); return; }
   response.send(Buffer.isBuffer(result.body) ? result.body : Buffer.from(result.body)); // a Buffer, so Express adds no charset to the media type Sonos reads
+});
+// Every 2 minutes, while the sleep sound is on automatic (or playing) and Sonos is connected:
+// one read of Frankie's sleep timer, so a sleep started or stopped in the Huckleberry app
+// turns Hush on or off without anyone opening Hubert's House.
+export const sleepSoundWatch = onSchedule({ schedule:'*/2 * * * *', timeZone:HOUSE_TZ, region:'us-central1', secrets:[encryptionKey], timeoutSeconds:90, memory:'256MiB', cpu:'gcf_gen1', maxInstances:1, retryCount:0 }, async () => {
+  if (!(await sleepSound.watching().catch(() => false))) return;
+  const [uid] = await activeMembers(); if (!uid) return;
+  await withinTime(huckleberryHandler(uid, { action:'timer' }), 75000).catch(() => null);
 });
