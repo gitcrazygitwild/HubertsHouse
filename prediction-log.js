@@ -159,3 +159,51 @@ export function guessRounds(entries = [], sleeps = [], timer = null, timezone = 
       mack:sweet?.target ? { target:sweet.target, label:'SweetSpot' } : null };
   }).filter(Boolean);
 }
+
+// Who's hot: each cat's form over its last few scored naps (results are newest first).
+// The hot cat has the smallest average miss over those naps (more hits breaks a tie);
+// the cold one the largest. A streak is how many naps in a row ended the same way.
+export const HOT_NAPS = 5;
+export function whosHot(results = [], count = HOT_NAPS) {
+  const recent = results.slice(0, count);
+  if (recent.length < 3) return null;
+  const cats = MODELS.map(model => {
+    const form = recent.map(row => row.models[model.key]), hit = results[0].models[model.key].hit;
+    let streak = 0; for (const row of results) { if (row.models[model.key].hit !== hit) break; streak++; }
+    return { key:model.key, owner:model.owner, name:model.name, form:form.map(r => ({ hit:r.hit, error:r.error })), hits:form.filter(r => r.hit).length,
+      mae:Math.round(form.reduce((sum, r) => sum + Math.abs(r.error), 0) / form.length), streak:{ hit, n:streak } };
+  });
+  const ranked = [...cats].sort((a, b) => a.mae - b.mae || b.hits - a.hits);
+  const hot = ranked[0], cold = ranked.at(-1), clear = cold.mae - hot.mae >= 3 || cold.hits < hot.hits;
+  const headline = hot.streak.hit && hot.streak.n >= 3 ? `🔥 ${hot.owner} is on fire: ${hot.streak.n} naps in a row within ${HIT_MINUTES} minutes`
+    : `🔥 ${hot.owner} is hot: ±${hot.mae} min over the last ${recent.length} naps`;
+  const chill = !clear ? null : !cold.streak.hit && cold.streak.n >= 3 ? `🧊 ${cold.owner} has gone cold: off by more than ${HIT_MINUTES} minutes ${cold.streak.n} naps running`
+    : `🧊 ${cold.owner} is cold: ±${cold.mae} min over the same naps`;
+  return { naps:recent.length, cats, hot:clear ? hot.key : null, cold:clear ? cold.key : null, headline:clear ? headline : `Neck and neck: all three within a few minutes over the last ${recent.length} naps`, chill };
+}
+
+// Mia, version 2 against version 1: both re-guess every nap since version 2 took over,
+// from the same logs, so they're judged on exactly the same naps. (No SweetSpot needed.)
+let h2hMemo = { key:null, value:null };
+export function miaHeadToHead(sleeps = [], timezone = 'America/New_York', { bottles = [], birthdate = null, timer = null, now = Date.now() } = {}) {
+  const key = JSON.stringify([timezone, timer?.active ? timer.start : null, sleeps.length, sleeps.at(-1)?.start, sleeps.at(-1)?.end, bottles.length, bottles.at(-1)?.start, birthdate, Math.floor(now / 86400000)]);
+  if (h2hMemo.key === key) return h2hMemo.value;
+  const latest = Math.max(0, ...sleeps.map(sleep => ms(sleep.end)).filter(Number.isFinite)), line = nightLine(sleeps, timezone, latest, 60);
+  const wakes = [...new Set(sleeps.map(sleep => ms(sleep.end)))].filter(end => end >= MIA_V2_SINCE && isDaytimeWake(end, timezone, sleeps, line)).sort((a, b) => b - a);
+  const results = [];
+  for (const wake of wakes) {
+    const actual = actualSleepStart(wake, sleeps, timer);
+    if (!actual) continue;
+    const known = sleeps.filter(sleep => ms(sleep.end) <= wake), at = new Date(wake + MINUTE);
+    const v2 = miaForecast({ sleeps:known, bottles:bottles.filter(bottle => ms(bottle.start) <= +at), birthdate, timezone }, at), v1 = miaForecastV1({ sleeps:known, timezone }, at);
+    if (!v1.available || !v2.available) continue;
+    results.push({ wake:new Date(wake).toISOString(), actual:new Date(actual).toISOString(), v1:Math.round((actual - ms(v1.target)) / MINUTE) || 0, v2:Math.round((actual - ms(v2.target)) / MINUTE) || 0 });
+  }
+  const stats = rows => {
+    const n = rows.length, avg = (v, f) => n ? Math.round(rows.reduce((s, r) => s + f(r[v]), 0) / n) || 0 : null;
+    const side = v => ({ mae:avg(v, Math.abs), bias:avg(v, x => x), hitRate:n ? Math.round(100 * rows.filter(r => Math.abs(r[v]) <= HIT_MINUTES).length / n) : null });
+    return { n, v1:side('v1'), v2:side('v2'), closer:{ v1:rows.filter(r => Math.abs(r.v1) < Math.abs(r.v2)).length, v2:rows.filter(r => Math.abs(r.v2) < Math.abs(r.v1)).length, tie:rows.filter(r => Math.abs(r.v1) === Math.abs(r.v2)).length } };
+  };
+  const value = { since:new Date(MIA_V2_SINCE).toISOString(), ...stats(results), week:stats(results.filter(r => ms(r.actual) >= now - 7 * 86400000)), results };
+  h2hMemo = { key, value }; return value;
+}

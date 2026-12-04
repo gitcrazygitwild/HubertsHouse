@@ -4,7 +4,7 @@
 import { escapeHTML as esc } from './household-model.js';
 import { renderHTML } from './dom.js';
 import { dailySleep, dailyBottles, dailyPumps, toOunces, timelineRows, babySummary, dayStory, dayStoryText, localDay } from './baby-history.js';
-import { MODELS, scorePredictions, MIA_V2_SINCE, isDaytimeWake } from './prediction-log.js';
+import { MODELS, scorePredictions, MIA_V2_SINCE, isDaytimeWake, whosHot, miaHeadToHead, HIT_MINUTES } from './prediction-log.js';
 import { bottleSleepLinks, ageInDays, ageLabel } from './baby-model.js';
 import { bottlePace } from './bottle-pace.js';
 import { CHALLENGES, MACK_EXCUSE, scoreMornings, scoreBottles, scorePumps, morningPicks, bottlePicks, pumpPicks, currentBedtime, nightsFrom, scoreNapNight, napNightPicks } from './cat-challenges.js';
@@ -61,16 +61,42 @@ export function pumpsHTML(pumps = [], timezone, now = Date.now()) {
     <div class="pump-split-labels"><span class="l">Left <b>${oz(today.left)}</b>${sided ? ` · ${Math.round(today.left / sided * 100)}%` : ''}</span>${today.unsplit ? `<span>Total only <b>${oz(today.unsplit)}</b></span>` : ''}<span class="r">Right <b>${oz(today.right)}</b>${sided ? ` · ${Math.round(today.right / sided * 100)}%` : ''}</span></div>${lead ? `<p class="tiny muted">${esc(lead)}</p>` : ''}` : ''}
     ${todays.length ? `<ul class="pump-sessions">${todays.slice(0, 8).map(p => `<li><span>${esc(clock(Date.parse(p.start), timezone))}${p.minutes ? ` <small>· ${p.minutes} min</small>` : ''}</span><span>${esc(side(p))} <small>· ${esc(oz(toOunces(p.total, p.units)))}</small></span></li>`).join('')}</ul>` : '<p class="tiny muted">No pumps yet today.</p>'}`;
 }
-function scoreboard(score, timezone) {
-  const crown = key => score.leader === key ? '<span class="leader-badge">🏆 Leading</span>' : '';
+// Who's hot: each cat's last five scored naps as dots, its average miss over them and its streak.
+export function hotHTML(hot) {
+  if (!hot) return '';
+  const streak = c => c.streak.n < 2 ? '' : c.streak.hit ? `${c.streak.n} in a row` : `${c.streak.n} misses running`;
+  const rows = hot.cats.map(c => `<li class="hot-row hot-${c.key}${hot.hot === c.key ? ' is-hot' : hot.cold === c.key ? ' is-cold' : ''}"><span class="hot-name">${hot.hot === c.key ? '🔥 ' : hot.cold === c.key ? '🧊 ' : ''}${esc(c.owner)}</span>
+      <span class="hot-form" role="img" aria-label="${esc(`${c.hits} of the last ${hot.naps} within ${HIT_MINUTES} minutes, newest first`)}">${c.form.map(f => `<i class="${f.hit ? 'is-hit' : 'is-miss'}" title="${esc(signed(f.error))}"></i>`).join('')}</span>
+      <span class="hot-stat"><strong>±${c.mae}m</strong><small>${esc(streak(c) || `${c.hits}/${hot.naps} hits`)}</small></span></li>`).join('');
+  return `<section class="whos-hot" aria-label="Who’s hot"><div class="hot-head"><span class="eyebrow">WHO’S HOT · LAST ${hot.naps} NAPS</span><strong>${esc(hot.headline)}</strong>${hot.chill ? `<small>${esc(hot.chill)}</small>` : ''}</div><ul>${rows}</ul></section>`;
+}
+// Mia's two versions, re-guessing the same naps since version 2 took over.
+export function headToHeadHTML(h2h, timezone) {
+  if (!h2h) return '';
+  const since = new Date(h2h.since).toLocaleDateString([], { month:'short', day:'numeric', timeZone:timezone });
+  if (h2h.n < 3) return `<section class="mia-h2h"><h3>Mia: version 2 vs version 1</h3><p class="tiny muted">Both versions re-guess every nap since ${esc(since)}. ${h2h.n ? `${h2h.n} so far;` : 'None yet;'} the comparison appears after three.</p></section>`;
+  const diff = Math.abs(h2h.v1.mae - h2h.v2.mae), better = diff <= 1 ? null : h2h.v2.mae < h2h.v1.mae ? 'v2' : 'v1';
+  const tally = `Nap by nap: version 2 closer ${h2h.closer.v2} times, version 1 ${h2h.closer.v1}, tied ${h2h.closer.tie}.`;
+  const verdict = `${!better ? `Too close to call so far: ±${h2h.v2.mae} min vs ±${h2h.v1.mae} on average.` : better === 'v2' ? `The upgrade is working: version 2 misses by ${diff} min less on average.` : `Version 1 has been ${diff} min closer on average. Mia is looking into it.`} ${tally}`;
+  const lean = b => !b ? 'no early/late lean' : signed(-b).replace('late', 'too late').replace('early', 'too early');
+  const col = (label, v, week) => `<div class="h2h-col${better && v === h2h[better] ? ' is-better' : ''}"><span>${esc(label)}</span><strong>±${v.mae}m</strong><small>${v.hitRate}% within ${HIT_MINUTES}m · usually ${esc(lean(v.bias))}</small>${week?.mae != null && h2h.week.n >= 3 ? `<small>Last 7 days: ±${week.mae}m</small>` : ''}</div>`;
+  const rows = h2h.results.slice(0, 6).map(r => `<tr><td>${esc(new Date(r.actual).toLocaleDateString([], { weekday:'short', timeZone:timezone }))} ${esc(clock(r.actual, timezone))}</td>${['v1', 'v2'].map(v => `<td class="${Math.abs(r[v]) <= HIT_MINUTES ? 'is-hit' : 'is-miss'}${Math.abs(r[v]) < Math.abs(r[v === 'v1' ? 'v2' : 'v1']) ? ' is-best' : ''}">${esc(signed(r[v]))}</td>`).join('')}</tr>`).join('');
+  return `<section class="mia-h2h"><h3>Mia: version 2 vs version 1</h3><p class="h2h-verdict">${esc(verdict)}</p>
+    <div class="h2h-cols">${col('Version 1', h2h.v1, h2h.week.v1)}${col('Version 2 (live)', h2h.v2, h2h.week.v2)}</div>
+    <div class="score-table-wrap"><table class="score-table fit-table"><thead><tr><th>Fell asleep</th><th>Version 1</th><th>Version 2</th></tr></thead><tbody>${rows}</tbody></table></div>
+    <p class="tiny muted">Both versions re-guess each of the ${h2h.n} naps since ${esc(since)} from the same logs, so they’re judged on exactly the same naps (SweetSpot isn’t needed here, so this counts more naps than the scoreboard).</p></section>`;
+}
+function scoreboard(score, timezone, h2h = null) {
+  const hot = whosHot(score.results);
+  const crown = key => `<span class="score-badges">${score.leader === key ? '<span class="leader-badge">🏆 Leading</span>' : ''}${hot?.hot === key ? '<span class="leader-badge hot-badge">🔥 Hot</span>' : hot?.cold === key ? '<span class="leader-badge">🧊 Cold</span>' : ''}</span>`;
   const cards = score.summary.map(model => `<article class="score-card score-${model.key}${score.leader === model.key ? ' is-leader' : ''}"><div class="score-head"><span>${esc(model.owner.toUpperCase())}</span>${crown(model.key)}</div><h3>${esc(model.name)}</h3>
     <div class="score-stats"><div><strong>${model.mae == null ? '—' : `±${model.mae}m`}</strong><small>avg miss</small></div><div><strong>${model.hitRate == null ? '—' : `${model.hitRate}%`}</strong><small>within 15m</small></div><div><strong>${model.wins}</strong><small>closest</small></div></div>
     <p class="score-width">${model.avgWidth == null ? 'Picks a single time' : `Avg window ${model.avgWidth} min wide`}</p><p>${model.n ? `${model.n} nap${model.n === 1 ? '' : 's'} scored${model.bias ? ` · usually ${signed(-model.bias).replace('late', 'too late').replace('early', 'too early')}` : ' · no early/late lean'}` : 'No naps scored yet'}</p></article>`).join('');
   const recent = score.results.slice(0, 8).map(row => `<tr><td>${esc(new Date(row.actual).toLocaleDateString([], { weekday:'short', timeZone:timezone }))} ${esc(clock(row.actual, timezone))}</td>${MODELS.map(model => { const r = row.models[model.key]; return `<td class="${r ? r.hit ? 'is-hit' : 'is-miss' : ''}${row.winners.length === 1 && row.winners[0] === model.key ? ' is-best' : ''}">${r ? `${r.hit ? '✓' : '·'} ${esc(signed(r.error))}` : '—'}</td>`; }).join('')}</tr>`).join('');
   // Naps without a saved SweetSpot (the app wasn't open while she was awake): offer recovery.
   const missed = score.missed?.length ? `<details class="missed-naps"><summary>${score.missed.length} recent nap${score.missed.length === 1 ? '' : 's'} missing from the scoreboard</summary><p class="tiny">No SweetSpot was saved for these, so Mack had no pick. Recovering one briefly takes the sleeps logged after it out of Huckleberry (saved here first and put back exactly), so Huckleberry recalculates SweetSpot as of that nap.</p><div class="missed-list">${score.missed.map(m => `<button type="button" class="btn" data-rewind-wake="${esc(m.lastWake)}">Woke ${esc(new Date(m.lastWake).toLocaleDateString([], { weekday:'short', timeZone:timezone }))} ${esc(clock(m.lastWake, timezone))} · napped ${esc(clock(m.actual, timezone))}</button>`).join('')}</div></details>` : '';
-  return `${cards ? `<div class="score-grid">${cards}</div>` : ''}${missed}${recent ? `<div class="score-table-wrap"><table class="score-table"><thead><tr><th>Fell asleep</th>${MODELS.map(m => `<th>${esc(m.name)}</th>`).join('')}</tr></thead><tbody>${recent}</tbody></table></div>` : ''}
-    <p class="tiny muted">Hubert’s and Mia’s guesses are recalculated for every wake-up using only what was logged before it, so backfilled naps get guesses too. Each nap is judged by the model version that was live then: Mia’s naps before ${esc(new Date(MIA_V2_SINCE).toLocaleDateString([], { month:'short', day:'numeric', timeZone:timezone }))} keep the forecasts her first version made. Mack’s pick is Huckleberry’s SweetSpot (${esc(MACK_EXCUSE.replace(/^Mack /, 'he ').replace(/\.$/, ''))}), captured while Frankie was awake; it stops updating once she falls asleep. A nap counts only when all three have a guess${score.skipped ? ` (${score.skipped} nap${score.skipped === 1 ? '' : 's'} skipped for a missing SweetSpot)` : ''}. Every model is judged on one time: SweetSpot’s time, or the middle of each window. Avg miss, hits (asleep within 15 minutes of that time) and “closest” all use it, so a wide window doesn’t earn easier hits; window widths are shown so a cautious guess is visible. “Late” means Frankie fell asleep after the guess.${score.scoredNaps < 3 ? ' A leader appears after three scored naps.' : ''}</p>`;
+  return `${hotHTML(hot)}${cards ? `<div class="score-grid">${cards}</div>` : ''}${missed}${recent ? `<div class="score-table-wrap"><table class="score-table"><thead><tr><th>Fell asleep</th>${MODELS.map(m => `<th>${esc(m.name)}</th>`).join('')}</tr></thead><tbody>${recent}</tbody></table></div>` : ''}
+    <p class="tiny muted">Hubert’s and Mia’s guesses are recalculated for every wake-up using only what was logged before it, so backfilled naps get guesses too. Each nap is judged by the model version that was live then: Mia’s naps before ${esc(new Date(MIA_V2_SINCE).toLocaleDateString([], { month:'short', day:'numeric', timeZone:timezone }))} keep the forecasts her first version made. Mack’s pick is Huckleberry’s SweetSpot (${esc(MACK_EXCUSE.replace(/^Mack /, 'he ').replace(/\.$/, ''))}), captured while Frankie was awake; it stops updating once she falls asleep. A nap counts only when all three have a guess${score.skipped ? ` (${score.skipped} nap${score.skipped === 1 ? '' : 's'} skipped for a missing SweetSpot)` : ''}. Every model is judged on one time: SweetSpot’s time, or the middle of each window. Avg miss, hits (asleep within 15 minutes of that time) and “closest” all use it, so a wide window doesn’t earn easier hits; window widths are shown so a cautious guess is visible. “Late” means Frankie fell asleep after the guess.${score.scoredNaps < 3 ? ' A leader appears after three scored naps.' : ''}</p>${headToHeadHTML(h2h, timezone)}`;
 }
 
 // "Bottles & sleep": what Frankie's own logs say, in plain words.
@@ -192,7 +218,7 @@ export function renderFrankie({ snapshot, timezone, predictions = [], demo = fal
   }
   const score = scorePredictions(predictions, sleeps, timer, timezone, { bottles, birthdate:snapshot.birthdate });
   if ($('frankieLinks')) renderHTML($('frankieLinks'), bottleLinksHTML(bottleSleepLinks({ sleeps, bottles, timezone }, now), ageInDays(snapshot.birthdate, now)) + weekdayHTML(weekdayLinks({ sleeps, bottles, timezone, now })));
-  renderHTML($('frankieScore'), scoreboard(score, timezone));
+  renderHTML($('frankieScore'), scoreboard(score, timezone, miaHeadToHead(sleeps, timezone, { bottles, birthdate:snapshot.birthdate, timer, now })));
   if ($('frankieMorning')) {
     const bedtime = currentBedtime(sleeps, timer, timezone, now);
     renderHTML($('frankieMorning'), challengeHTML('morning', scoreMornings(sleeps, timezone, now, { birthdate:snapshot.birthdate }), timezone, bedtime ? morningPicks(sleeps, timezone, bedtime, { birthdate:snapshot.birthdate }) : null));
