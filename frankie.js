@@ -4,7 +4,7 @@
 import { escapeHTML as esc } from './household-model.js';
 import { renderHTML } from './dom.js';
 import { dailySleep, dailyBottles, dailyPumps, toOunces, timelineRows, babySummary, dayStory, dayStoryText, localDay } from './baby-history.js';
-import { MODELS, scorePredictions, MIA_V2_SINCE, isDaytimeWake, whosHot, miaHeadToHead, HIT_MINUTES } from './prediction-log.js';
+import { MODELS, scorePredictions, MIA_V2_SINCE, isDaytimeWake, whosHot, miaHeadToHead, HIT_MINUTES, catsAgree, AGREE_MINUTES } from './prediction-log.js';
 import { bottleSleepLinks, ageInDays, ageLabel } from './baby-model.js';
 import { bottlePace } from './bottle-pace.js';
 import { CHALLENGES, MACK_EXCUSE, scoreMornings, scoreBottles, scorePumps, morningPicks, bottlePicks, pumpPicks, currentBedtime, nightsFrom, scoreNapNight, napNightPicks } from './cat-challenges.js';
@@ -70,6 +70,24 @@ export function hotHTML(hot) {
       <span class="hot-stat"><strong>±${c.mae}m</strong><small>${esc(streak(c) || `${c.hits}/${hot.naps} hits`)}</small></span></li>`).join('');
   return `<section class="whos-hot" aria-label="Who’s hot"><div class="hot-head"><span class="eyebrow">WHO’S HOT · LAST ${hot.naps} NAPS</span><strong>${esc(hot.headline)}</strong>${hot.chill ? `<small>${esc(hot.chill)}</small>` : ''}</div><ul>${rows}</ul></section>`;
 }
+// When all three cats agree (picks within AGREE_MINUTES of each other), is their shared call right?
+export function agreeHTML(a) {
+  if (!a?.n) return '';
+  const head = '<h3>When the cats agree</h3>';
+  if (a.agree.n + a.split.n < 3) return `<section class="cats-agree">${head}<p class="tiny muted">After three scored naps, this shows whether the cats are right when all three agree.</p></section>`;
+  const right = g => g.n ? `${g.hits} of ${g.n} right` : 'none yet';
+  const verdict = !a.agree.n ? `They haven’t all agreed yet: every scored nap had at least ${AGREE_MINUTES + 1} minutes between their picks.`
+    : !a.split.n ? `They’ve agreed on every scored nap, and their shared call was right ${a.agree.hitRate}% of the time.`
+    : a.agree.hitRate > a.split.hitRate ? `Agreement means something: when all three agree, their shared call is right ${a.agree.hitRate}% of the time, against ${a.split.hitRate}% when they’re split.`
+    : a.agree.hitRate === a.split.hitRate ? `Agreeing hasn’t made them more right yet: ${a.agree.hitRate}% either way.`
+    : `Oddly, they do better when they’re split (${a.split.hitRate}%) than when they agree (${a.agree.hitRate}%). Groupthink?`;
+  const col = (label, g, note) => `<div class="agree-col"><span>${label}</span><strong>${g.hitRate == null ? '—' : `${g.hitRate}%`}</strong><small>${esc(right(g))}${g.mae != null ? ` · ±${g.mae}m` : ''}</small>${note ? `<small>${esc(note)}</small>` : ''}</div>`;
+  const dots = a.recent.map(r => `<i class="${r.agree ? 'is-agree' : 'is-split'} ${r.hit ? 'is-hit' : 'is-miss'}" title="${esc(`${r.agree ? 'Agreed' : `Split by ${r.spread} min`} · ${r.hit ? 'right' : `off by ${Math.abs(r.error)} min`}`)}">${r.agree ? '🤝' : '⚡'}</i>`).join('');
+  return `<section class="cats-agree">${head}<p class="h2h-verdict">${esc(verdict)}</p>
+    <div class="h2h-cols">${col('🤝 All three agree', a.agree, `${a.share}% of naps`)}${col('⚡ Split decision', a.split, a.splitBest ? `${a.splitBest.owner} is closest most often then` : '')}</div>
+    <div class="agree-recent" role="img" aria-label="${esc(`Last ${a.recent.length} naps, newest first: ${a.recent.map(r => `${r.agree ? 'agreed' : 'split'}, ${r.hit ? 'right' : 'wrong'}`).join('; ')}`)}"><span class="tiny muted">Last ${a.recent.length}, newest first</span>${dots}</div>
+    <p class="tiny muted">“Agree” means all three picks were within ${AGREE_MINUTES} minutes of each other. Their shared call is the average of the three picks, and it’s right when Frankie fell asleep within ${HIT_MINUTES} minutes of it.</p></section>`;
+}
 // Mia's two versions, re-guessing the same naps since version 2 took over.
 export function headToHeadHTML(h2h, timezone) {
   if (!h2h) return '';
@@ -96,7 +114,7 @@ function scoreboard(score, timezone, h2h = null) {
   // Naps without a saved SweetSpot (the app wasn't open while she was awake): offer recovery.
   const missed = score.missed?.length ? `<details class="missed-naps"><summary>${score.missed.length} recent nap${score.missed.length === 1 ? '' : 's'} missing from the scoreboard</summary><p class="tiny">No SweetSpot was saved for these, so Mack had no pick. Recovering one briefly takes the sleeps logged after it out of Huckleberry (saved here first and put back exactly), so Huckleberry recalculates SweetSpot as of that nap.</p><div class="missed-list">${score.missed.map(m => `<button type="button" class="btn" data-rewind-wake="${esc(m.lastWake)}">Woke ${esc(new Date(m.lastWake).toLocaleDateString([], { weekday:'short', timeZone:timezone }))} ${esc(clock(m.lastWake, timezone))} · napped ${esc(clock(m.actual, timezone))}</button>`).join('')}</div></details>` : '';
   return `${hotHTML(hot)}${cards ? `<div class="score-grid">${cards}</div>` : ''}${missed}${recent ? `<div class="score-table-wrap"><table class="score-table"><thead><tr><th>Fell asleep</th>${MODELS.map(m => `<th>${esc(m.name)}</th>`).join('')}</tr></thead><tbody>${recent}</tbody></table></div>` : ''}
-    <p class="tiny muted">Hubert’s and Mia’s guesses are recalculated for every wake-up using only what was logged before it, so backfilled naps get guesses too. Each nap is judged by the model version that was live then: Mia’s naps before ${esc(new Date(MIA_V2_SINCE).toLocaleDateString([], { month:'short', day:'numeric', timeZone:timezone }))} keep the forecasts her first version made. Mack’s pick is Huckleberry’s SweetSpot (${esc(MACK_EXCUSE.replace(/^Mack /, 'he ').replace(/\.$/, ''))}), captured while Frankie was awake; it stops updating once she falls asleep. A nap counts only when all three have a guess${score.skipped ? ` (${score.skipped} nap${score.skipped === 1 ? '' : 's'} skipped for a missing SweetSpot)` : ''}. Every model is judged on one time: SweetSpot’s time, or the middle of each window. Avg miss, hits (asleep within 15 minutes of that time) and “closest” all use it, so a wide window doesn’t earn easier hits; window widths are shown so a cautious guess is visible. “Late” means Frankie fell asleep after the guess.${score.scoredNaps < 3 ? ' A leader appears after three scored naps.' : ''}</p>${headToHeadHTML(h2h, timezone)}`;
+    <p class="tiny muted">Hubert’s and Mia’s guesses are recalculated for every wake-up using only what was logged before it, so backfilled naps get guesses too. Each nap is judged by the model version that was live then: Mia’s naps before ${esc(new Date(MIA_V2_SINCE).toLocaleDateString([], { month:'short', day:'numeric', timeZone:timezone }))} keep the forecasts her first version made. Mack’s pick is Huckleberry’s SweetSpot (${esc(MACK_EXCUSE.replace(/^Mack /, 'he ').replace(/\.$/, ''))}), captured while Frankie was awake; it stops updating once she falls asleep. A nap counts only when all three have a guess${score.skipped ? ` (${score.skipped} nap${score.skipped === 1 ? '' : 's'} skipped for a missing SweetSpot)` : ''}. Every model is judged on one time: SweetSpot’s time, or the middle of each window. Avg miss, hits (asleep within 15 minutes of that time) and “closest” all use it, so a wide window doesn’t earn easier hits; window widths are shown so a cautious guess is visible. “Late” means Frankie fell asleep after the guess.${score.scoredNaps < 3 ? ' A leader appears after three scored naps.' : ''}</p>${agreeHTML(catsAgree(score.results))}${headToHeadHTML(h2h, timezone)}`;
 }
 
 // "Bottles & sleep": what Frankie's own logs say, in plain words.

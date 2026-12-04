@@ -207,3 +207,34 @@ export function miaHeadToHead(sleeps = [], timezone = 'America/New_York', { bott
   const value = { since:new Date(MIA_V2_SINCE).toISOString(), ...stats(results), week:stats(results.filter(r => ms(r.actual) >= now - 7 * 86400000)), results };
   h2hMemo = { key, value }; return value;
 }
+
+// Do the cats agree, and are they right when they do? "Agree" means all three picks fall
+// within AGREE_MINUTES of each other. Their shared call is the average of the three picks;
+// it's right when Frankie falls asleep within HIT_MINUTES of it. (A row's errors are
+// actual − pick, so the spread of the errors is the spread of the picks.)
+export const AGREE_MINUTES = 15;
+export function rowAgreement(row) {
+  const errors = MODELS.map(model => row.models[model.key].error);
+  const spread = Math.max(...errors) - Math.min(...errors), error = Math.round(errors.reduce((s, e) => s + e, 0) / errors.length) || 0;
+  return { spread, agree:spread <= AGREE_MINUTES, error, hit:Math.abs(error) <= HIT_MINUTES, closest:row.winners?.length === 1 ? row.winners[0] : null };
+}
+export function catsAgree(results = []) {
+  const rows = results.map(row => ({ actual:row.actual, ...rowAgreement(row) }));
+  const group = list => {
+    const n = list.length;
+    return { n, hits:list.filter(r => r.hit).length, hitRate:n ? Math.round(100 * list.filter(r => r.hit).length / n) : null,
+      mae:n ? Math.round(list.reduce((s, r) => s + Math.abs(r.error), 0) / n) : null, spread:n ? Math.round(list.reduce((s, r) => s + r.spread, 0) / n) : null };
+  };
+  const agree = rows.filter(r => r.agree), split = rows.filter(r => !r.agree);
+  // When they're split, who has been closest most often?
+  const tally = MODELS.map(model => ({ key:model.key, owner:model.owner, wins:split.filter(r => r.closest === model.key).length })).sort((a, b) => b.wins - a.wins);
+  return { n:rows.length, share:rows.length ? Math.round(100 * agree.length / rows.length) : null, agree:group(agree), split:group(split),
+    splitBest:split.length >= 3 && tally[0].wins > tally[1].wins ? tally[0] : null, recent:rows.slice(0, 8) };
+}
+// Right now: the three live picks (ms). { agree, spread, target } or null without all three.
+export function liveAgreement(picks = []) {
+  const times = picks.map(p => typeof p === 'number' ? p : Date.parse(p)).filter(Number.isFinite);
+  if (times.length < MODELS.length) return null;
+  const spread = Math.round((Math.max(...times) - Math.min(...times)) / MINUTE);
+  return { agree:spread <= AGREE_MINUTES, spread, target:new Date(Math.round(times.reduce((s, t) => s + t, 0) / times.length)).toISOString(), from:new Date(Math.min(...times)).toISOString(), to:new Date(Math.max(...times)).toISOString() };
+}
