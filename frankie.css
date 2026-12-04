@@ -341,3 +341,32 @@ rect.is-hovered.mark-night,rect.is-hovered.mark-nap { stroke:var(--card); stroke
 .wd-bars .is-mark i { background:var(--chart-night); }
 .wd-bars small { position:absolute; bottom:-2px; font-size:10px; color:var(--muted); }
 .link-not-enough .wd-bars { display:none; }
+
+/* Who's hot (last five scored naps) and Mia's version 2 vs version 1 */
+.score-badges { display:inline-flex; gap:4px; flex-wrap:wrap; justify-content:flex-end; }
+.hot-badge { border-color:#e8a25c; }
+.whos-hot { margin:8px 0 12px; padding:14px 16px; border:1px solid var(--border); border-radius:16px; background:var(--card); }
+.hot-head { display:grid; gap:2px; margin-bottom:10px; }
+.hot-head .eyebrow { font-size:9px; letter-spacing:.09em; color:var(--muted); font-weight:700; }
+.hot-head strong { font-size:15px; font-weight:600; }
+.hot-head small { font-size:12px; color:var(--muted); }
+.whos-hot ul { list-style:none; margin:0; padding:0; display:grid; gap:6px; }
+.hot-row { display:grid; grid-template-columns:minmax(70px,1fr) auto minmax(86px,auto); align-items:center; gap:12px; padding:6px 10px; border-radius:12px; }
+.hot-row.is-hot { background:color-mix(in srgb,#e8a25c 16%,transparent); }
+.hot-row.is-cold { background:color-mix(in srgb,#6fa8dc 14%,transparent); }
+.hot-name { font-weight:600; font-size:14px; }
+.hot-form { display:inline-flex; gap:5px; }
+.hot-form i { width:12px; height:12px; border-radius:50%; display:block; border:2px solid var(--muted); opacity:.55; }
+.hot-form i.is-hit { background:var(--accent); border-color:var(--accent); opacity:1; }
+.hot-stat { text-align:right; line-height:1.2; }
+.hot-stat strong { display:block; font-size:15px; font-variant-numeric:tabular-nums; }
+.hot-stat small { font-size:10px; color:var(--muted); }
+.mia-h2h { margin-top:18px; padding-top:14px; border-top:1px solid var(--border); }
+.mia-h2h h3 { font-family:Georgia,serif; font-weight:400; font-size:19px; margin:0 0 6px; }
+.h2h-verdict { margin:0 0 10px; font-size:14px; }
+.h2h-cols { display:grid; grid-template-columns:1fr 1fr; gap:10px; }
+.h2h-col { padding:12px 14px; border:1px solid var(--border); border-radius:14px; display:grid; gap:2px; }
+.h2h-col.is-better { border-color:var(--accent); box-shadow:0 0 0 1px var(--accent) inset; }
+.h2h-col span { font-size:10px; font-weight:700; letter-spacing:.06em; color:var(--muted); text-transform:uppercase; }
+.h2h-col strong { font-size:20px; font-weight:600; font-variant-numeric:tabular-nums; }
+.h2h-col small { font-size:11px; color:var(--muted); }
