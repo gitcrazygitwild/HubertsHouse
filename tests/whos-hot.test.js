@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { whosHot, miaHeadToHead, MIA_V2_SINCE, replayGuesses } from '../prediction-log.js';
 import { miaForecastV1 } from '../mia-v1.js';
-import { hotHTML, headToHeadHTML } from '../frankie.js';
+import { hotHTML, headToHeadHTML, agreeHTML } from '../frankie.js';
 
 // Scored rows, newest first: errors (minutes) for Hubert, Mia, Mack.
 const rows = list => list.map(([p, m, s], i) => ({ actual:new Date(Date.UTC(2026, 11, 3, 18) - i * 3 * 3600000).toISOString(),
@@ -54,4 +54,22 @@ test('Mia’s head-to-head re-guesses the same naps since version 2 with both ve
   const html = headToHeadHTML(h2h, 'UTC');
   assert.match(html, /Mia: version 2 vs version 1/); assert.match(html, /Version 2 \(live\)/);
   assert.match(headToHeadHTML({ ...h2h, n:1 }, 'UTC'), /appears after three/);
+});
+
+test('when the cats agree: their shared call against split decisions, and the live check', async () => {
+  const { catsAgree, liveAgreement, rowAgreement } = await import('../prediction-log.js');
+  // Agree (within 15 min of each other) and right; agree and wrong; split.
+  const list = rows([[4, -2, 8], [3, 1, -5], [-20, -25, -30], [30, -10, 5], [-40, 2, 20], [25, 0, -35]]);
+  list.forEach(r => { const best = Math.min(...Object.values(r.models).map(m => Math.abs(m.error))); r.winners = Object.keys(r.models).filter(k => Math.abs(r.models[k].error) === best); });
+  assert.deepEqual(rowAgreement(list[0]), { spread:10, agree:true, error:3, hit:true, closest:'mia' });
+  const a = catsAgree(list);
+  assert.equal(a.agree.n, 3); assert.equal(a.agree.hits, 2); assert.equal(a.agree.hitRate, 67);
+  assert.equal(a.split.n, 3); assert.equal(a.share, 50);
+  assert.equal(a.splitBest.owner, 'Mia', 'closest most often when split');
+  const html = agreeHTML(a);
+  assert.match(html, /When the cats agree/); assert.match(html, /2 of 3 right/);
+  const t = Date.parse('2026-12-04T14:00:00Z');
+  assert.deepEqual(liveAgreement([t, t + 6 * 60000, new Date(t + 12 * 60000).toISOString()]), { agree:true, spread:12, target:new Date(t + 6 * 60000).toISOString(), from:new Date(t).toISOString(), to:new Date(t + 12 * 60000).toISOString() });
+  assert.equal(liveAgreement([t, t + 40 * 60000, t + 5 * 60000]).agree, false);
+  assert.equal(liveAgreement([t, null, t]), null, 'needs all three');
 });

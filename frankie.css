@@ -12,6 +12,8 @@
 .mia-nap { background:linear-gradient(125deg,#e6eef6,#f6f8fb); }
 [data-theme="dark"] .mia-nap { background:linear-gradient(125deg,#2c3742,#282d33); }
 .baby-score { display:flex; align-items:center; gap:10px; width:100%; margin-top:12px; padding:10px 14px; border:1px solid var(--border); border-radius:12px; background:var(--soft); color:var(--text); font:inherit; font-size:12px; text-align:left; cursor:pointer; }
+.cats-agree-now { margin:8px 2px 0; font-size:12px; color:var(--muted); }
+.cats-agree-now strong { color:var(--text); font-weight:600; }
 .baby-score:hover { border-color:var(--accent); }
 .baby-score strong { font-weight:650; }
 .baby-score-link { margin-left:auto; color:var(--accent); font-weight:600; white-space:nowrap; }
@@ -370,3 +372,14 @@ rect.is-hovered.mark-night,rect.is-hovered.mark-nap { stroke:var(--card); stroke
 .h2h-col span { font-size:10px; font-weight:700; letter-spacing:.06em; color:var(--muted); text-transform:uppercase; }
 .h2h-col strong { font-size:20px; font-weight:600; font-variant-numeric:tabular-nums; }
 .h2h-col small { font-size:11px; color:var(--muted); }
+.cats-agree { margin-top:18px; padding-top:14px; border-top:1px solid var(--border); }
+.cats-agree h3 { font-family:Georgia,serif; font-weight:400; font-size:19px; margin:0 0 6px; }
+.agree-col { padding:12px 14px; border:1px solid var(--border); border-radius:14px; display:grid; gap:2px; }
+.agree-col span { font-size:11px; font-weight:700; color:var(--muted); }
+.agree-col strong { font-size:20px; font-weight:600; font-variant-numeric:tabular-nums; }
+.agree-col small { font-size:11px; color:var(--muted); }
+.agree-recent { display:flex; flex-wrap:wrap; align-items:center; gap:6px; margin:10px 0 4px; }
+.agree-recent > span { flex-basis:100%; }
+.agree-recent i { font-style:normal; font-size:13px; width:26px; height:26px; display:grid; place-items:center; border-radius:50%; border:2px solid transparent; }
+.agree-recent i.is-hit { border-color:var(--accent); background:color-mix(in srgb,var(--accent) 14%,transparent); }
+.agree-recent i.is-miss { border-color:var(--border); opacity:.6; }
