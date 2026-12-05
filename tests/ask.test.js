@@ -62,3 +62,17 @@ test('questions it can’t answer return null (the box falls back to adding a pl
   assert.equal(answerQuestion('How tall is the Eiffel Tower?', { now }), null);
   assert.equal(answerQuestion('', { now }), null);
 });
+
+test('the cats and Hush: who’s hot, do they agree, is Hush on', () => {
+  const row = (p, m, s) => ({ actual:at(24, 8), winners:['mia'], models:{ purrfect:{ error:p, hit:Math.abs(p) <= 15 }, mia:{ error:m, hit:Math.abs(m) <= 15 }, sweetspot:{ error:s, hit:Math.abs(s) <= 15 } } });
+  const score = { results:[row(20, 3, 25), row(-18, 2, 30), row(12, -4, 22), row(4, 1, 6)], summary:[{ key:'mia', owner:'Mia', name:'Catnap Forecast', mae:6, n:4 }], leader:'mia' };
+  const data = { now, frankie:{ snapshot:{}, timezone:'America/New_York', score } };
+  assert.match(answerQuestion('Who’s hot?', data).answer, /^Mia is on fire: 4 naps in a row within 15 minutes\..*Overall, Mia’s Catnap Forecast leads at ±6 min across 4 naps\.$/);
+  const picks = { available:true, kind:'nap' };
+  const agreeing = { ...data, baby:{ timer:{ active:false }, purr:{ ...picks, target:at(24, 13, 0) }, mia:{ ...picks, target:at(24, 13, 6) }, huck:{ available:true, time:at(24, 13, 10) } } };
+  assert.match(answerQuestion('Do the cats agree?', agreeing).answer, /^Yes: Hubert, Mia and Mack are within 10 minutes of each other, around 1:05 PM\.$/, 'one agreeing nap isn’t a record yet');
+  assert.match(answerQuestion('do the cats agree', { ...agreeing, baby:{ ...agreeing.baby, huck:{ available:true, time:at(24, 14, 0) } } }).answer, /^Not really: they’re 60 minutes apart/);
+  assert.equal(answerQuestion('is hush on?', { now, hush:{ connected:true, auto:true, volume:20, state:{ playing:true, speakers:3, volume:25, startedAt:at(24, 9), by:'auto' } } }).answer, 'Hush is playing on 3 speakers at volume 25, since 9:00 AM (she fell asleep).');
+  assert.match(answerQuestion('is the white noise on?', { now, hush:{ connected:true, auto:true, state:{ playing:false } } }).answer, /^Hush is off\. It starts by itself/);
+  assert.match(answerQuestion('is hush on', { now, hush:null }).answer, /needs Sonos connected/);
+});

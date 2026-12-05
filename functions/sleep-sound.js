@@ -163,7 +163,7 @@ export function createSleepSound({ db, sonos, streamBase, connected = async () =
   return {
     read, setVolume,
     // For Today's button: no Sonos calls, just what's saved.
-    async light() { const t = now(), { settings, state, seen } = await read(); return { connected:await connected().catch(() => false), auto:settings.auto, state:publicState(state, t), seen:publicSeen(seen) }; },
+    async light() { const t = now(), { settings, state, seen } = await read(); return { connected:await connected().catch(() => false), auto:settings.auto, volume:settings.volume, state:publicState(state, t), seen:publicSeen(seen) }; },
     async status() {
       const t = now(), { settings, state, seen } = await read();
       let speakers = null, problem = null;
@@ -180,6 +180,15 @@ export function createSleepSound({ db, sonos, streamBase, connected = async () =
       let volumeSet = false;
       if (isPlaying(state, now()) && state.volume !== settings.volume) volumeSet = (await setVolume(settings.volume)).set;
       return { ...await this.status(), volumeSet };
+    },
+    // Today's quieter/louder buttons: change only the volume (kept for next time too) and,
+    // while Hush plays, turn the speakers to it.
+    async changeVolume(volume) {
+      const { settings, state } = await read(), next = cleanSettings({ ...settings, volume });
+      await ref.set({ settings:next }, { merge:true });
+      const set = isPlaying(state, now()) && state.volume !== next.volume ? (await setVolume(next.volume)).set : false;
+      const t = now(), fresh = await read();
+      return { settings:next, state:publicState(fresh.state, t), volumeSet:set };
     },
     start, stop,
     // Called with Huckleberry's sleep timer whenever Hubert's House sees it. Never throws.

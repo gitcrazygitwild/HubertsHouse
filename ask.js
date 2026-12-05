@@ -8,6 +8,7 @@ import { nextPickup, pickupOn } from './trash-days.js';
 import { isBathDay, nextBathDay } from './bath-days.js';
 import { birthdaysInRange } from './birthdays-model.js';
 import { lastNight } from './night-insights.js';
+import { whosHot, catsAgree, AGREE_MINUTES } from './prediction-log.js';
 
 const DAY = 86400000, WEEKDAYS = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday'];
 const clock = value => new Date(value).toLocaleTimeString('en-US', { hour:'numeric', minute:'2-digit' });
@@ -39,7 +40,7 @@ const onDay = (events, day) => {
 };
 const describeEvent = e => e.allDay ? e.title : `${e.title} at ${clock(e.start)}`;
 
-export function answerQuestion(text, { now = new Date(), events = [], baby = null, frankie = null, forecast = null } = {}) {
+export function answerQuestion(text, { now = new Date(), events = [], baby = null, frankie = null, forecast = null, hush = null } = {}) {
   const t = String(text || '').toLowerCase().replace(/[’']/g, "'").trim();
   if (!t) return null;
   const name = baby?.name || frankie?.snapshot?.name || 'Frankie';
@@ -75,6 +76,27 @@ export function answerQuestion(text, { now = new Date(), events = [], baby = nul
     if (baby.timer?.active) return { answer:`${name} has been asleep for ${ago(baby.timer.start, now)}, since ${clock(baby.timer.start)}.`, view:'frankie' };
     if (!baby.lastWake) return { answer:`No sleeps are logged for ${name} yet.`, view:'frankie' };
     return { answer:`${name} has been awake for ${ago(baby.lastWake, now)}, since ${clock(baby.lastWake)}.`, view:'frankie' };
+  }
+  // ---- The cats' calls ----
+  if (/\b(cats?|they) (agree|disagree)|agreement|split decision/.test(t)) {
+    const call = baby && !baby.timer?.active ? catsConsensus(baby) : null, past = frankie?.score?.results?.length ? catsAgree(frankie.score.results) : null;
+    const record = past?.agree.n >= 3 ? ` When all three have agreed, they were right ${past.agree.hits} of ${past.agree.n} times${past.split.n >= 3 ? `; when they’re split, ${past.split.hits} of ${past.split.n}` : ''}.` : '';
+    if (!call || call.picks.length < 2) return { answer:`The cats don’t all have a call right now.${record}`, view:'frankie' };
+    const times = call.picks.map(p => Date.parse(p.at)), spread = Math.round((Math.max(...times) - Math.min(...times)) / 60000);
+    return { answer:`${spread <= AGREE_MINUTES ? `Yes: ${list(call.picks.map(p => p.cat))} are within ${spread} minutes of each other, around ${clock(call.target)}.` : `Not really: they’re ${spread} minutes apart (${list(call.picks.map(p => `${p.cat} ${clock(p.at)}`))}).`}${record}`, view:'frankie' };
+  }
+  if (/\bwho('s| is) (hot|winning|leading|ahead|on fire|cold)|which cat|best cat|cats? (doing|scoreboard|winning)|scoreboard/.test(t)) {
+    const score = frankie?.score;
+    if (!score?.results?.length) return { answer:'The cats haven’t had a nap scored yet.', view:'frankie' };
+    const hot = whosHot(score.results), leader = score.summary.find(m => m.key === score.leader);
+    const form = hot ? (hot.hot ? `${hot.headline.replace(/^🔥 /, '')}.${hot.chill ? ` ${hot.chill.replace(/^🧊 /, '')}.` : ''}` : `${hot.headline}.`) : '';
+    return { answer:`${form}${leader ? ` Overall, ${leader.owner}’s ${leader.name} leads at ±${leader.mae} min across ${leader.n} naps.` : ''}`.trim(), view:'frankie' };
+  }
+  if (/\b(hush|white noise|sleep sound|sound machine)\b/.test(t)) {
+    if (!hush?.connected) return { answer:'Hush needs Sonos connected first (Settings → Philips Hue and Sonos).', view:'settings' };
+    const s = hush.state || {};
+    if (s.playing) return { answer:`Hush is playing on ${s.speakers === 1 ? 'one speaker' : `${s.speakers || 'the'} speakers`} at volume ${s.volume ?? hush.volume}, since ${clock(s.startedAt)}${s.by === 'auto' ? ' (she fell asleep)' : ''}.`, view:'today' };
+    return { answer:`Hush is off.${hush.auto ? ' It starts by itself when a sleep timer starts.' : ' Playing automatically is turned off.'}${s.lastError ? ` Last try didn’t work: ${s.lastError}` : ''}`, view:'today' };
   }
   // ---- Around the house ----
   if (/\b(trash|garbage|recycling|recycle|bins?)\b/.test(t)) {

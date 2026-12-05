@@ -7,7 +7,7 @@ import { dailyContent } from './shared/daily-content.js';
 import { babySummary, dailySleep, dailyBottles, dayStory, dayStoryText, localDay } from './shared/baby-history.js';
 import { marketValue, marketChange, marketDate, marketLine } from './shared/briefing-format.js';
 import { purrfectWindow, miaForecast, huckleberryPrediction } from './shared/baby-model.js';
-import { scorePredictions } from './shared/prediction-log.js';
+import { scorePredictions, whosHot, catsAgree, MODELS } from './shared/prediction-log.js';
 import { weatherFlags } from './shared/smart-home.js';
 import { frankieAwards } from './shared/awards.js';
 import { isBathDay, cleanBathDays, DEFAULT_BATH_DAYS, BATH_TITLE } from './shared/bath-days.js';
@@ -108,7 +108,9 @@ export function buildDigest({ name = '', now = new Date(), household = [], iclou
     const score = scorePredictions(predictions, snapshot.sleeps, snapshot.timer, tz, { bottles:snapshot.bottles || [], birthdate:snapshot.birthdate });
     digest.baby = { name:snapshot.name || 'Frankie', tz, timer:snapshot.timer, lastWake:snapshot.sleeps.at(-1)?.end || null, lastBottle:snapshot.bottles?.at(-1) || null, summary, yesterday,
       predictions:{ huck, purr, mia }, leader:score.leader ? score.summary.find(m => m.key === score.leader) : null, scored:score.scoredNaps,
-      awards:now.getDay() === 1 ? frankieAwards(snapshot, tz, +now).awards.slice(0, 4) : [] };
+      awards:now.getDay() === 1 ? weekAwards(frankieAwards({ ...snapshot, results:score.results }, tz, +now).awards) : [] };
+    // The cats' corner: who's hot, whether agreeing pays off, and yesterday's naps.
+    digest.baby.cats = catsCorner(score.results, tz, +now);
     // Last night, and any day-of-the-week pattern that's real (not "maybe").
     digest.baby.lastNight = lastNight({ ...snapshot, timezone:tz, now:+now });
     const weekdays = weekdayLinks({ ...snapshot, timezone:tz, now:+now });
@@ -120,6 +122,20 @@ export function buildDigest({ name = '', now = new Date(), household = [], iclou
   }
   return digest;
 }
+// Monday's awards in the email: four of Frankie's, plus Cat of the Week when there is one.
+const weekAwards = awards => [...awards.filter(a => a.title !== 'Cat of the Week').slice(0, 4), ...awards.filter(a => a.title === 'Cat of the Week')];
+// The nap challenge in a sentence or three: { hot, chill, agree, yesterday } (null when there's nothing to say).
+export function catsCorner(results = [], tz = HOUSE_TZ, now = Date.now()) {
+  if (!results.length) return null;
+  const hot = whosHot(results), agree = catsAgree(results), day = localDay(now - DAY, tz);
+  const naps = results.filter(row => localDay(Date.parse(row.actual), tz) === day);
+  const wins = MODELS.map(m => ({ owner:m.owner, n:naps.filter(row => row.winners.length === 1 && row.winners[0] === m.key).length })).sort((a, b) => b.n - a.n);
+  const closest = naps.flatMap(row => MODELS.map(m => ({ owner:m.owner, off:Math.abs(row.models[m.key].error), at:row.actual }))).sort((a, b) => a.off - b.off)[0];
+  const yesterday = !naps.length ? null : wins[0].n > wins[1].n ? `${wins[0].owner} was closest on ${wins[0].n} of ${naps.length} nap${naps.length === 1 ? '' : 's'} yesterday` : `Yesterday’s ${naps.length} nap${naps.length === 1 ? '' : 's'} were shared around`;
+  return { hot:hot?.hot ? hot.headline : null, chill:hot?.chill || null,
+    agree:agree.agree.n >= 3 ? `When all three agree, they’re right ${agree.agree.hits} of ${agree.agree.n} times${agree.split.n >= 3 ? ` (split: ${agree.split.hits} of ${agree.split.n})` : ''}` : null,
+    yesterday:yesterday && closest ? `${yesterday}; best call: ${closest.owner}, ${closest.off ? `${closest.off} min off` : 'spot on'} at ${clock(closest.at, tz)}` : yesterday };
+}
 // ---------- Email rendering ----------
 const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({ '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;' }[c]));
 const clock = (date, tz = HOUSE_TZ) => new Date(date).toLocaleTimeString('en-US', { hour:'numeric', minute:'2-digit', timeZone:tz });
@@ -127,6 +143,7 @@ const longDate = date => date.toLocaleDateString('en-US', { weekday:'long', mont
 const shortDate = date => date.toLocaleDateString('en-US', { weekday:'short', month:'short', day:'numeric' });
 const hm = hours => { if (hours == null) return '—'; const m = Math.round(hours * 60); return `${Math.floor(m / 60)}h ${String(m % 60).padStart(2, '0')}m`; };
 const ago = (stamp, now) => { const m = Math.max(0, Math.round((now - Date.parse(stamp)) / 60000)); return m < 60 ? `${m}m` : `${Math.floor(m / 60)}h ${m % 60}m`; };
+const catsLine = c => { const bits = c ? [c.hot, c.agree ? `🤝 ${c.agree}` : null, c.yesterday ? `🐾 ${c.yesterday}` : null].filter(Boolean) : []; return bits.length ? p(`<strong>Cats’ corner:</strong> ${bits.map(esc).join(' · ')}`, 'font-size:13px') : ''; };
 const WHO = { hanry:'hanry', karena:'Karena', both:'Together', custom:'' };
 const C = { bg:'#f6f5f0', card:'#fffefa', ink:'#293c34', muted:'#687568', line:'#e3e6dc', accent:'#365e4b', soft:'#e8eedf', pink:'#98657a' };
 
@@ -206,6 +223,7 @@ export function composeEmail(d) {
       lastNightLine(b) + (b.yesterday.story ? p(esc(storyText(b)), 'margin-bottom:10px') : '') + tiles + patternLines(b) + (nap.length ? p(`<strong>Next nap:</strong> ${esc(nap.join(' · '))}`, 'font-size:13px;margin-top:6px') : '')
       + (b.lastBottle ? p(small(`Last bottle ${esc(ago(b.lastBottle.start, now))} ago · ${esc(b.lastBottle.amount)} ${esc(b.lastBottle.units)}`)) : '')
       + (b.leader ? p(`🏆 <strong>${esc(b.leader.owner)}’s ${esc(b.leader.name)}</strong> leads the nap challenge · ±${b.leader.mae} min over ${b.leader.n} naps`, 'font-size:13px') : '')
+      + catsLine(b.cats)
       + (b.challenges?.morning || b.challenges?.bottle ? p(`🐾 ${[b.challenges.morning ? `<strong>${esc(b.challenges.morning)}</strong> leads the morning wake-up challenge` : '', b.challenges.bottle ? `<strong>${esc(b.challenges.bottle)}</strong> leads the Bottle Bet` : ''].filter(Boolean).join(' · ')}`, 'font-size:13px') : '')
       + (b.challenges?.bet?.hubert != null ? p(`🍼 <strong>Today’s Bottle Bet:</strong> Hubert ${b.challenges.bet.hubert} · Mia ${b.challenges.bet.mia} · Mack ${b.challenges.bet.mack} oz`, 'font-size:13px') : '') + awards));
   }

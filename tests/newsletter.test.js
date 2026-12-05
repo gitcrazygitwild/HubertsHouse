@@ -50,6 +50,7 @@ test('the email renders every section, escapes text and respects the after-dark 
   assert.ok(!html.includes('<script>alert')); assert.ok(html.includes('&lt;script&gt;'));
   assert.equal(d.baby.lastNight.available, true); assert.match(html, /🌙 <strong>Last night: \d+h \d+m<\/strong>/); assert.match(html, /wake-up/);
   assert.deepEqual(d.baby.patterns, [], 'random sample data has no weekday pattern');
+  assert.ok(d.baby.cats, 'the cats’ corner'); assert.match(html, /Cats’ corner:/);
   assert.match(text, /Dad joke:/);
   const plain = composeEmail(buildDigest({ now, household, icloud, items, forecast }));
   assert.ok(!plain.html.includes('After dark')); assert.ok(plain.html.includes('Good morning.'));

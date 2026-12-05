@@ -1,5 +1,5 @@
 // Phone reminders (Web Push): each phone that turns them on is saved in server-only
-// `privatePushSubscriptions` with its choices (bins, bath, bottle). A job every 15 minutes
+// `privatePushSubscriptions` with its choices (bins, bath, bottle, nap). A job every 15 minutes
 // works out what's due (dueReminders, pure) and sends each reminder once (`sent` keys).
 // The signing keys (VAPID) are made on first use and kept in server-only
 // `privateSettings/push`; no new Cloud permission or secret is needed.
@@ -8,10 +8,12 @@ import { createHash } from 'node:crypto';
 import webpush from 'web-push';
 import { pickupOn, cleanTrash, DEFAULT_TRASH } from './shared/trash-days.js';
 import { isBathDay, cleanBathDays, DEFAULT_BATH_DAYS } from './shared/bath-days.js';
-import { bottleForecast } from './shared/baby-model.js';
+import { bottleForecast, purrfectWindow, miaForecast, huckleberryPrediction, catsConsensus } from './shared/baby-model.js';
 
 export const PUSH_TZ = 'America/New_York';
-export const KINDS = ['bins', 'bath', 'bottle'];
+export const KINDS = ['bins', 'bath', 'bottle', 'nap'];
+// Nap reminders come several times a day, so a phone turns them on itself.
+const DEFAULT_ON = { bins:true, bath:true, bottle:true, nap:false };
 const MIN = 60000;
 export class PushError extends Error { constructor(code, message) { super(message); this.code = code; } }
 const idFor = endpoint => createHash('sha256').update(String(endpoint)).digest('hex').slice(0, 40);
@@ -28,7 +30,7 @@ export function validSubscription(sub) {
   if (!ok) throw new PushError('invalid-argument', 'That phone’s notification details look wrong. Turn reminders off and on again.');
   return { endpoint:sub.endpoint, keys:{ p256dh:sub.keys.p256dh, auth:sub.keys.auth } };
 }
-export const validPrefs = (prefs = {}) => Object.fromEntries(KINDS.map(kind => [kind, prefs[kind] !== false]));
+export const validPrefs = (prefs = {}) => Object.fromEntries(KINDS.map(kind => [kind, prefs?.[kind] === undefined ? DEFAULT_ON[kind] : prefs[kind] !== false]));
 
 // What's due right now. The job runs every 15 minutes, so each window is 15 minutes wide;
 // the `key` makes sure a reminder goes out once even if the job runs twice.
@@ -36,6 +38,8 @@ export const validPrefs = (prefs = {}) => Object.fromEntries(KINDS.map(kind => [
 //  · bath: 5:30 PM on bath days
 //  · bottle: 15–30 minutes before the next bottle is due, while Frankie is awake
 //    (asleep, the wake-up is the cue), once per last bottle
+//  · nap: 15–30 minutes before the cats' call for her next nap or bedtime (the average of
+//    Hubert's, Mia's and SweetSpot's picks), while she's awake, once per wake-up
 export function dueReminders({ now = new Date(), trash = null, bathDays = null, snapshot = null, tz = PUSH_TZ } = {}) {
   const out = [], { key:today, minutes } = localParts(now, tz);
   if (minutes >= 19 * 60 && minutes < 19 * 60 + 15) {
@@ -49,6 +53,17 @@ export function dueReminders({ now = new Date(), trash = null, bathDays = null, 
     const next = bottleForecast(snapshot.bottles, { timezone:snapshot.timezone || tz, now });
     const lead = next.available ? (Date.parse(next.target) - +now) / MIN : null;
     if (lead != null && lead > 15 && lead <= 30) out.push({ kind:'bottle', key:`bottle:${next.last.time}`, title:`${snapshot.name || 'Frankie'}’s next bottle 🍼`, body:`Due around ${clock(next.target, tz)} (she usually goes about ${Math.floor(next.typicalMinutes / 60)}h ${next.typicalMinutes % 60}m between bottles).`, url:'./#frankie' });
+  }
+  if (snapshot?.sleeps?.length && !snapshot.timer?.active) {
+    const zone = snapshot.timezone || tz, base = { sleeps:snapshot.sleeps, timer:snapshot.timer, timezone:zone };
+    const call = catsConsensus({ purr:purrfectWindow(base, now), mia:miaForecast({ ...base, bottles:snapshot.bottles || [], birthdate:snapshot.birthdate }, now), huck:huckleberryPrediction(snapshot, now) });
+    const lead = call && call.picks.length >= 2 ? (Date.parse(call.target) - +now) / MIN : null;
+    if (lead != null && lead > 15 && lead <= 30) {
+      const times = call.picks.map(p => Date.parse(p.at)), spread = (Math.max(...times) - Math.min(...times)) / MIN, name = snapshot.name || 'Frankie';
+      const who = spread <= 15 ? `${call.picks.length === 3 ? 'All three cats agree' : `${call.picks.map(p => p.cat).join(' and ')} agree`}: around ${clock(call.target, zone)}.`
+        : `The cats say around ${clock(call.target, zone)} (${call.picks.map(p => `${p.cat} ${clock(p.at, zone)}`).join(', ')}).`;
+      out.push({ kind:'nap', key:`nap:${snapshot.sleeps.at(-1).end}`, title:call.kind === 'bedtime' ? `Bedtime soon for ${name} 🌙` : `Nap time soon for ${name} 😴`, body:`${who} Watch for sleepy cues.`, url:'./#today' });
+    }
   }
   return out;
 }
@@ -105,7 +120,7 @@ export function createPush({ db, send = (sub, payload, options) => webpush.sendN
   // bottle reminders) Frankie's latest snapshot.
   async function run({ now = new Date(), load }) {
     const all = (await subs().get()).docs; if (!all.length) return { sent:0, phones:0 };
-    const wantBottle = all.some(d => validPrefs(d.data().prefs).bottle);
+    const wantBottle = all.some(d => { const prefs = validPrefs(d.data().prefs); return prefs.bottle || prefs.nap; }); // both need Frankie's snapshot
     const { trash, bathDays, snapshot } = await load({ wantBottle });
     const due = dueReminders({ now, trash, bathDays, snapshot });
     let sent = 0;
