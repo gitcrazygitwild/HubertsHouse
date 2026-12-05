@@ -83,11 +83,11 @@ The digest is built from the same modules as the app: `scripts/share.mjs` copies
 
 ### Phone reminders
 
-Settings → **Reminders on this phone** turns on notifications for bins out tonight (7 PM the evening before a pickup), bath night (5:30 PM) and Frankie's next bottle (about 20 minutes ahead, while she's awake). Each phone chooses its own.
+Settings → **Reminders on this phone** turns on notifications for bins out tonight (7 PM the evening before a pickup), bath night (5:30 PM), Frankie's next bottle (about 20 minutes ahead, while she's awake) and, if a phone turns it on, nap time soon (about 20 minutes before the cats' call for her next nap or bedtime: the average of Hubert's, Mia's and SweetSpot's picks, once per wake-up; it says when they all agree). Each phone chooses its own. Nap reminders start off because they come several times a day.
 
 - On iPhone it works only in the home-screen app (iOS 16.4 or later): Share → Add to Home Screen, open it from there, then Settings → Reminders → Turn on reminders → Allow.
 - Nothing to set up on the server: the `reminders` function and the `pushReminders` job (every 15 minutes) deploy with the rest. The signing keys are created on first use in server-only `privateSettings/push`; phones are saved in server-only `privatePushSubscriptions`.
-- The bottle reminder uses the copy of Frankie's history the app saves while it's open, and makes one light Huckleberry read only when that copy is over 30 minutes old (and only if a phone wants bottle reminders).
+- The bottle reminder uses the copy of Frankie's history the app saves while it's open, and makes one light Huckleberry read only when that copy is over 30 minutes old (and only if a phone wants bottle or nap reminders).
 
 ## 4. Connect Apple Calendar in the app
 
@@ -141,6 +141,8 @@ Visible Home/Settings sessions check at most every two minutes, with history ref
 Huckleberry rejects the server SDK's locking read/write transactions when authenticated with the customer's Firebase user token, even though ordinary reads succeed. Saves therefore use ordinary reads followed by an atomic write batch: interval documents are create-only, and tracker updates require the exact `lastUpdateTime` that was read. A conflicting write retries the reads and timer/newest-summary checks up to three times. This prevents partial logs, duplicate entries on retry, and overwriting a timer or summary changed in the Huckleberry app. Permission errors identify whether child lookup, tracking-data loading, or saving failed; only an unauthenticated session recommends reconnecting. Diagnostics contain only the operation, allowlisted reason, and numeric status, never raw errors or account data.
 
 **SweetSpot:** displays the selected stored Huckleberry prediction, with expired/stale states. SweetSpot requires an eligible Huckleberry plan; this connection does not unlock it. Huckleberry can wait until its app opens to recalculate, so refreshing this dashboard is not a promise of a newly calculated time.
+
+**SweetSpot for the scoreboard:** the app saves SweetSpot to `babyPredictions` while it's open and Frankie is awake. The `babyWatch` job (`functions/sweetspot-capture.js`) does the same from the server every 10 minutes from 6 AM to 9:50 PM, with the same rules (daytime wake-ups only, not while she sleeps, never the previous nap's unrecalculated SweetSpot, the latest one wins), so a nap still counts when nobody opened Hubert's House. It makes one light Huckleberry read and does nothing without a household connection.
 
 **Hubert’s Purrfect Window:** a transparent personal-history daytime estimate, independent of Huckleberry's algorithm. It merges overlapping/duplicate sleeps, filters overnight and obvious missing-log gaps, then uses up to 20 recent daytime wake gaps from the last 14 days. It prefers gaps beginning within three local clock hours of the latest wake, falling back to other daytime gaps when needed. At least three gaps across two days are required. The center is the median and the range is the interquartile range extended to at least ±10 minutes. The UI shows sample counts, varied/early patterns, passed windows, missing history, and active sleep. No age-based prescription or population model is claimed; this is a convenience estimate, not medical advice.
 
@@ -201,7 +203,7 @@ How it works (`functions/smart-home.js`):
 
 ### Sleep sound on the Sonos
 
-Once Sonos is connected, **Settings → Frankie → Sleep sound on the Sonos** plays "Hush" on the speakers while Frankie sleeps. Choose whether it plays automatically, the volume (default 20) and which speakers (default: every speaker). Today's baby card gets a 🔊 Hush button.
+Once Sonos is connected, **Settings → Frankie → Sleep sound on the Sonos** plays "Hush" on the speakers while Frankie sleeps. Choose whether it plays automatically, the volume (default 20) and which speakers (default: every speaker). Today's baby card gets a 🔊 Hush button; while Hush plays, tapping it opens a small panel with Quieter, Louder (steps of 5, from 5 to 60) and Stop. A volume change is saved as the new setting and applied to the playing speakers.
 
 - **The sound** is `functions/sounds/hush.aac` plus `hush.json`, made once by `python3 scripts/make-hush.py` (needs numpy and ffmpeg). It is steady noise between pink and brown, from 35 Hz to about 4.5 kHz, with no hiss, music or swells. A 5-minute cycle repeats seamlessly after a 30-second fade-in. The pieces are AAC-LC, 32 kHz mono, 15 seconds each.
 - **The stream** is `sleepStream` (`functions/sleep-stream.js`), a public HTTP function that serves a live HLS stream: `/<start>/live.m3u8` and `/<start>/<n>.aac`. It keeps no state, holds nothing private and ends 16 hours after it starts. Sonos's Control API only plays live streams through `loadStreamUrl`, so it can't be a plain file.

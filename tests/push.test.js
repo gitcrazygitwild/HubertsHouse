@@ -44,14 +44,15 @@ test('subscribing, choices, a test and turning off', async () => {
   assert.match((await push.handle('m1', { action:'key' })).publicKey, /^[A-Za-z0-9_-]{80,}$/);
   const again = (await push.handle('m1', { action:'key' })).publicKey;
   assert.equal(again, (await createPush({ db }).handle('m1', { action:'key' })).publicKey, 'one key pair, kept');
-  assert.deepEqual(await push.handle('m1', { action:'subscribe', subscription:sub(), prefs:{ bottle:false } }), { subscribed:true, prefs:{ bins:true, bath:true, bottle:false } });
-  assert.deepEqual(await push.handle('m1', { action:'status', endpoint:sub().endpoint }), { subscribed:true, prefs:{ bins:true, bath:true, bottle:false } });
+  assert.deepEqual(await push.handle('m1', { action:'subscribe', subscription:sub(), prefs:{ bottle:false } }), { subscribed:true, prefs:{ bins:true, bath:true, bottle:false, nap:false } });
+  assert.deepEqual(await push.handle('m1', { action:'status', endpoint:sub().endpoint }), { subscribed:true, prefs:{ bins:true, bath:true, bottle:false, nap:false } });
   await push.handle('m1', { action:'prefs', endpoint:sub().endpoint, prefs:{ bath:false } });
   assert.equal((await push.handle('m1', { action:'test', endpoint:sub().endpoint })).sent, true); assert.equal(sent[0][1].title, 'Reminders are on 🐾');
   assert.deepEqual(await push.handle('m1', { action:'unsubscribe', endpoint:sub().endpoint }), { subscribed:false });
   assert.deepEqual(await push.handle('m1', { action:'status', endpoint:sub().endpoint }), { subscribed:false });
   assert.throws(() => validSubscription({ endpoint:'http://insecure', keys:{ p256dh:'a', auth:'b' } }), /look wrong/);
-  assert.deepEqual(validPrefs({ bins:'yes', bath:false }), { bins:true, bath:false, bottle:true });
+  assert.deepEqual(validPrefs({ bins:'yes', bath:false }), { bins:true, bath:false, bottle:true, nap:false }, 'nap reminders are opt-in');
+  assert.equal(validPrefs({ nap:true }).nap, true);
   assert.ok(![...db.store.values()].some(v => JSON.stringify(v).includes('Frankie')), 'nothing about the baby is stored with a phone');
 });
 
@@ -68,4 +69,26 @@ test('the job sends each reminder once, only to phones that want it, and forgets
   await push.run({ now:at(29, 19, 12), load });
   assert.deepEqual(sent, ['https://push.example/1'], 'not twice');
   assert.equal(loads, 2);
+});
+
+test('nap time soon: 15–30 minutes before the cats’ call, while she’s awake, once per wake-up', () => {
+  // Two weeks of steady days: up at 7:00, naps after 1h45, 2h15, 2h30 windows.
+  const sleeps = [];
+  for (let d = 14; d >= 1; d--) {
+    const base = Date.parse('2026-11-25T00:00:00-05:00') - d * 86400000;
+    sleeps.push({ start:new Date(base - 4 * 3600000).toISOString(), end:new Date(base + 7 * 3600000).toISOString() });
+    let cursor = base + 7 * 3600000;
+    for (const [w, n] of [[105, 60], [135, 75], [150, 40]]) { const start = cursor + w * 60000; sleeps.push({ start:new Date(start).toISOString(), end:new Date(start + n * 60000).toISOString() }); cursor = start + n * 60000; }
+  }
+  const today = Date.parse('2026-11-25T00:00:00-05:00');
+  sleeps.push({ start:new Date(today - 4 * 3600000).toISOString(), end:new Date(today + 7 * 3600000).toISOString() });
+  const snap = { name:'Frankie', timezone:'America/New_York', sleeps, bottles:[], timer:{ active:false }, checkedAt:new Date(today + 7.5 * 3600000).toISOString(), sweetspot:{ time:new Date(today + (7 * 60 + 110) * 60000).toISOString() } };
+  const runs = [];
+  for (let m = 7 * 60 + 15; m < 10 * 60; m += 15) { const now = new Date(today + m * 60000), due = dueReminders({ now, snapshot:{ ...snap, checkedAt:now.toISOString() } }).find(r => r.kind === 'nap'); if (due) runs.push([m, due]); }
+  assert.equal(runs.length, 1, `exactly one 15-minute run sends it (${runs.map(r => r[0]).join(', ')})`);
+  const [m, due] = runs[0];
+  assert.equal(due.key, `nap:${new Date(today + 7 * 3600000).toISOString()}`);
+  assert.match(due.title, /^Nap time soon for Frankie/); assert.match(due.body, /around (8|9):\d\d AM/);
+  assert.ok(m >= 7 * 60 + 60 && m <= 7 * 60 + 105, `sent at ${Math.floor(m / 60)}:${m % 60}`);
+  assert.equal(dueReminders({ now:new Date(today + m * 60000), snapshot:{ ...snap, timer:{ active:true, start:new Date(today + m * 60000).toISOString() } } }).find(r => r.kind === 'nap'), undefined, 'not while she sleeps');
 });

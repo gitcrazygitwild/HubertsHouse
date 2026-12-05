@@ -26,6 +26,12 @@ test("Frankie's weekly awards pick the right superlatives from the last seven fu
   assert.equal(by['Nap Queen'].value, '3 naps'); assert.match(by['Nap Queen'].detail, /^Wednesday/);
   assert.equal(by['Longest Stretch'].value, '11h 15m');
   assert.deepEqual(frankieAwards({}, NY).awards, []);
+  // Cat of the Week: the week's scored naps (today's don't count), at least three.
+  const row = (h, p, m, sw) => ({ actual:iso(today - 2 * 86400000 + h * H), models:{ purrfect:{ error:p, hit:Math.abs(p) <= 15 }, mia:{ error:m, hit:Math.abs(m) <= 15 }, sweetspot:{ error:sw, hit:Math.abs(sw) <= 15 } } });
+  const results = [row(10, 20, 4, 9), row(13, -16, -6, 12), row(16, 8, 2, -30), { ...row(10, 0, 90, 90), actual:iso(today + 10 * H) }];
+  const cat = frankieAwards({ sleeps, bottles, results }, NY, today + 15 * H).awards.find(a => a.title === 'Cat of the Week');
+  assert.deepEqual(cat, { icon:'🐈', title:'Cat of the Week', value:'Mia', detail:'±4 min over 3 naps · 3 within 15' });
+  assert.equal(frankieAwards({ sleeps, bottles, results:results.slice(0, 2) }, NY, today + 15 * H).awards.find(a => a.title === 'Cat of the Week'), undefined, 'needs three naps');
 });
 
 test('free evenings skip busy nights, ignore Frankie-only plans and favor weekends', () => {

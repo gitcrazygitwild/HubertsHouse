@@ -967,7 +967,8 @@ test('asking the house a question in the quick-add box answers it instead of add
 test('Settings → Reminders on this phone: the preview explains it; each state says what to do', async t => {
   const {dom,w,doc,errors}=await fixture(); t.after(() => dom.window.close());
   const panel=doc.getElementById('remindersPanel');
-  assert.match(panel.textContent,/This preview doesn’t turn any on/); assert.equal(panel.querySelectorAll('[data-push-pref]').length,3);
+  assert.match(panel.textContent,/This preview doesn’t turn any on/); assert.equal(panel.querySelectorAll('[data-push-pref]').length,4);
+  assert.equal(panel.querySelector('[data-push-pref="nap"]').checked,false,'nap reminders start off');
   assert.ok([...panel.querySelectorAll('[data-push-pref]')].every(box => box.disabled));
   assert.match(w.remindersHTML({ supported:false, reason:'ios-tab' }),/Add to Home Screen/);
   assert.match(w.remindersHTML({ supported:true, permission:'denied' }),/Settings → Notifications → Hubert’s House/);
@@ -1022,6 +1023,13 @@ test('the sleep sound: a Hush button on Today and a settings card with every spe
   assert.equal(button.hidden, false); assert.equal(button.getAttribute('aria-pressed'), 'false');
   button.click(); await settle();
   assert.equal(button.getAttribute('aria-pressed'), 'true'); assert.match(button.textContent, /Hush on/);
+  const mini = doc.getElementById('babyHushPanel');
+  assert.equal(mini.hidden, false, 'starting opens the little Hush panel'); assert.match(mini.textContent, /volume 20/);
+  mini.querySelector('[data-hush-mini="up"]').click(); mini.querySelector('[data-hush-mini="up"]').click();
+  assert.match(mini.textContent, /volume 30/, 'two taps louder, shown at once');
+  button.click(); assert.equal(mini.hidden, true, 'tapping Hush again closes it'); button.click(); assert.equal(mini.hidden, false);
+  mini.querySelector('[data-hush-mini="stop"]').click(); await settle();
+  assert.equal(button.getAttribute('aria-pressed'), 'false'); assert.equal(mini.hidden, true);
   const panel = doc.getElementById('sleepSoundPanel');
   assert.deepEqual([...panel.querySelectorAll('.hush-speaker')].map(l => l.textContent.trim()), ['Kitchen', 'Living Room', 'Nursery']);
   assert.ok(panel.querySelector('[data-hush-all]').checked, 'every speaker by default');

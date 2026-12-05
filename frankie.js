@@ -229,12 +229,12 @@ export function renderFrankie({ snapshot, timezone, predictions = [], demo = fal
     <div class="frankie-tile"><span>Bottles today</span><strong>${oz(summary.today.bottles?.ounces)}</strong><small>${summary.today.bottles?.count || 0} bottle${summary.today.bottles?.count === 1 ? '' : 's'}${lastBottle ? ` · last ${esc(ago(lastBottle.start, now))} ago` : ''}</small></div>
     <div class="frankie-tile"><span>Daily average</span><strong>${oz(summary.avgOunces)}</strong><small>${change == null ? 'last 7 full days' : change === 0 ? 'same as the week before' : `${change > 0 ? '▲' : '▼'} ${Math.abs(change)} oz vs the week before`}</small></div>`);
   ringArgs = { sleeps, bottles, timer, timezone }; drawRing();
-  const week = frankieAwards({ sleeps, bottles }, timezone, now);
+  const score = scorePredictions(predictions, sleeps, timer, timezone, { bottles, birthdate:snapshot.birthdate });
+  const week = frankieAwards({ sleeps, bottles, results:score.results }, timezone, now);
   if ($('frankieAwards')) {
     renderHTML($('frankieAwards'), week.awards.length ? week.awards.map(award => `<article class="award"><span class="award-icon" aria-hidden="true">${award.icon}</span><div><small>${esc(award.title)}</small><strong>${esc(award.value)}</strong><span>${esc(award.detail)}</span></div></article>`).join('') : '<p class="tiny muted">Awards appear after a few days of logs.</p>');
     $('frankieAwardsRange').textContent = week.awards.length ? `${dayLabel(week.from, timezone)} – ${dayLabel(week.to, timezone)}` : '';
   }
-  const score = scorePredictions(predictions, sleeps, timer, timezone, { bottles, birthdate:snapshot.birthdate });
   if ($('frankieLinks')) renderHTML($('frankieLinks'), bottleLinksHTML(bottleSleepLinks({ sleeps, bottles, timezone }, now), ageInDays(snapshot.birthdate, now)) + weekdayHTML(weekdayLinks({ sleeps, bottles, timezone, now })));
   renderHTML($('frankieScore'), scoreboard(score, timezone, miaHeadToHead(sleeps, timezone, { bottles, birthdate:snapshot.birthdate, timer, now })));
   if ($('frankieMorning')) {
@@ -284,7 +284,7 @@ export function renderFrankie({ snapshot, timezone, predictions = [], demo = fal
     } catch (e) { console.error('Cats’ calls slides failed', e); }
   }
   // The hunch box (hypotheses-view.js) tests against the same logs.
-  try { window.dispatchEvent(new CustomEvent('hh:frankie', { detail:{ snapshot, timezone } })); } catch {}
+  try { window.dispatchEvent(new CustomEvent('hh:frankie', { detail:{ snapshot, timezone, score } })); } catch {}
   $('frankieNote').textContent = `${demo ? 'Sample data · ' : ''}${snapshot.historyComplete === false || snapshot.feedsComplete === false ? 'Some older history was too long to load in full. ' : ''}Up to ${snapshot.historyDays || 14} days from Huckleberry · ${timezone.replaceAll('_', ' ')}.`;
 }
 

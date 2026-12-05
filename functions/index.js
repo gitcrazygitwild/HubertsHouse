@@ -474,6 +474,7 @@ export const sleepSoundControl = endpoint(async (uid, input = {}) => {
   if (input.action === 'state') return sleepSound.light();
   if (input.action === 'status') return sleepSound.status();
   if (input.action === 'settings') return sleepSound.saveSettings(input.settings);
+  if (input.action === 'volume') return sleepSound.changeVolume(Number(input.volume));
   if (input.action === 'start') return sleepSound.start({ by:'manual' });
   if (input.action === 'stop') return sleepSound.stop({ by:'manual' });
   throw new SleepSoundError('invalid-argument', 'Choose a sleep sound action.');
@@ -492,4 +493,20 @@ export const sleepSoundWatch = onSchedule({ schedule:'*/2 * * * *', timeZone:HOU
   if (!(await sleepSound.watching().catch(() => false))) return;
   const [uid] = await activeMembers(); if (!uid) return;
   await withinTime(huckleberryHandler(uid, { action:'timer' }), 75000).catch(() => null);
+});
+
+// ---------- Nap scoreboard: SweetSpot from the server ----------
+// Every 10 minutes in the daytime, one light Huckleberry read (it reuses the saved history)
+// saves SweetSpot for the scoreboard while Frankie is awake (sweetspot-capture.js), so naps
+// logged in the Huckleberry app with Hubert's House closed still count. The same read
+// also tells the sleep sound about her timer.
+import { captureSweetspot } from './sweetspot-capture.js';
+export const babyWatch = onSchedule({ schedule:'*/10 6-21 * * *', timeZone:HOUSE_TZ, region:'us-central1', secrets:[encryptionKey], timeoutSeconds:90, memory:'256MiB', cpu:'gcf_gen1', maxInstances:1, retryCount:0 }, async () => {
+  const [uid] = await activeMembers(); if (!uid) return;
+  const connection = (await db.doc('privateHuckleberryConnections/household-home').get().catch(() => null))?.data();
+  if (!connection?.credential || !connection.selected) return;                     // Huckleberry isn't connected
+  const snapshot = (await withinTime(huckleberryHandler(uid, { action:'snapshot', light:true }), 60000).catch(() => null))?.value;
+  if (!snapshot) return;
+  const saved = await captureSweetspot({ db, snapshot, stamp:() => FieldValue.serverTimestamp() }).catch(error => { warn('SweetSpot capture failed', { code:error?.code || null }); return null; });
+  if (saved) info('SweetSpot saved for the scoreboard', { id:saved.id });
 });

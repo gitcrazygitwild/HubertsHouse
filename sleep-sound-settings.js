@@ -1,6 +1,7 @@
 // Sleep sound: "Hush" on the Sonos while Frankie sleeps (functions/sleep-sound.js).
 // Settings → Frankie → Sleep sound: play automatically, volume, which speakers, play or
-// stop now, and listen on this phone. Today's baby card gets a 🔊 Hush button.
+// stop now, and listen on this phone. Today's baby card gets a 🔊 Hush button; while Hush
+// plays it opens a small panel there (quieter, louder, stop).
 import { getFunctions, httpsCallable } from 'https://www.gstatic.com/firebasejs/12.9.0/firebase-functions.js';
 import { config } from './config.js';
 import { showNotice } from './household.js';
@@ -10,7 +11,8 @@ const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({ '&':'&amp;'
 const at = iso => new Date(iso).toLocaleTimeString([], { hour:'numeric', minute:'2-digit' });
 export const streamBase = () => `https://${config.functionsRegion}-${config.firebase.projectId}.cloudfunctions.net/sleepStream`;
 const SAMPLE = { settings:{ auto:true, volume:20, players:null }, state:{ playing:false, startedAt:null, speakers:0, lastError:null }, speakers:[{ id:'k', name:'Kitchen' }, { id:'l', name:'Living Room' }, { id:'n', name:'Nursery' }], problem:null };
-let call = null, demo = false, status = null, light = null, busy = false, listening = null;
+let call = null, demo = false, status = null, light = null, busy = false, listening = null, miniOpen = false, pendingVolume = null, volumeTimer = null;
+const STEP = 5, clampVolume = v => Math.min(60, Math.max(5, Math.round(v / STEP) * STEP));
 const message = e => e?.code === 'functions/not-found' ? 'The sleep sound is still deploying. Try again in a few minutes.' : e?.message || 'Sonos couldn’t be reached. Try again shortly.';
 const needsSonos = text => /Connect Sonos|app details|Add the Sonos/i.test(text || '');
 
@@ -53,10 +55,40 @@ function render() {
   if (root) root.innerHTML = sleepSoundHTML(status, { demo, canListen:canListen(), listening:!!listening, busy });
   const button = $('babyHush'); if (!button) return;
   const playing = !!(light?.state?.playing);
+  try { window.dispatchEvent(new CustomEvent('hh:hush', { detail:light })); } catch { /* Ask the house just won't know */ }
   button.hidden = !(demo || light?.connected);
   button.textContent = playing ? '🔊 Hush on' : '🔈 Hush';
   button.setAttribute('aria-pressed', String(playing)); button.classList.toggle('is-on', playing);
-  button.title = playing ? 'Hush is playing on the Sonos. Tap to stop.' : 'Play Hush on the Sonos';
+  button.title = playing ? 'Hush is playing on the Sonos. Tap for volume and stop.' : 'Play Hush on the Sonos';
+  button.setAttribute('aria-expanded', String(playing && miniOpen));
+  const mini = $('babyHushPanel'); if (!mini) return;
+  mini.hidden = !(playing && miniOpen);
+  if (!mini.hidden) mini.innerHTML = hushMiniHTML(currentVolume(), { busy });
+}
+const currentVolume = () => pendingVolume ?? light?.state?.volume ?? light?.volume ?? status?.settings?.volume ?? 20;
+// Today's little Hush panel: the volume, quieter / louder, and stop.
+export function hushMiniHTML(volume, { busy:wait = false } = {}) {
+  const off = wait ? ' disabled' : '';
+  return `<span class="hush-mini-label">🔊 Hush · volume <strong>${Number(volume)}</strong></span>
+    <button type="button" class="btn" data-hush-mini="down" aria-label="Quieter"${volume <= 5 ? ' disabled' : ''}>− Quieter</button>
+    <button type="button" class="btn" data-hush-mini="up" aria-label="Louder"${volume >= 60 ? ' disabled' : ''}>＋ Louder</button>
+    <button type="button" class="btn" data-hush-mini="stop"${off}>■ Stop</button>`;
+}
+// Quieter/louder: show the new volume at once, send it when the taps stop.
+function nudge(delta) {
+  pendingVolume = clampVolume(currentVolume() + delta * STEP); render();
+  clearTimeout(volumeTimer);
+  volumeTimer = setTimeout(async () => {
+    const volume = pendingVolume;
+    if (demo) { light = { ...light, volume, state:{ ...light?.state, volume } }; if (status) status.settings.volume = volume; pendingVolume = null; return render(); }
+    try {
+      const result = (await call({ action:'volume', volume })).data;
+      light = { ...light, volume:result.settings.volume, state:result.state || light?.state };
+      if (status) { status.settings = { ...status.settings, volume:result.settings.volume }; status.state = result.state || status.state; }
+      if (result.state?.playing && !result.volumeSet && result.state.volume !== volume) showNotice('Sonos didn’t change the volume. Try again.');
+    } catch (e) { showNotice(message(e)); }
+    finally { if (pendingVolume === volume) pendingVolume = null; render(); }
+  }, 700);
 }
 // iPhone Safari plays the live stream directly; most desktop browsers can't.
 const canListen = () => !demo && !!document.createElement('audio').canPlayType?.('application/vnd.apple.mpegurl');
@@ -125,7 +157,12 @@ export function initSleepSound(app, { demo:preview = false } = {}) {
       saveSettings({ players:ids });
     }
   });
-  $('babyHush')?.addEventListener('click', () => act(light?.state?.playing ? 'stop' : 'start'));
+  // Off: tap to play (and show the panel). Playing: tap to open or close the panel.
+  $('babyHush')?.addEventListener('click', () => { if (light?.state?.playing) { miniOpen = !miniOpen; render(); } else { miniOpen = true; act('start'); } });
+  $('babyHushPanel')?.addEventListener('click', event => {
+    const button = event.target.closest('[data-hush-mini]'); if (!button) return;
+    if (button.dataset.hushMini === 'stop') { miniOpen = false; act('stop'); } else nudge(button.dataset.hushMini === 'up' ? 1 : -1);
+  });
   render(); loadLight();
   // The settings card asks Sonos for the speaker list, so only when it's on screen.
   if (root && 'IntersectionObserver' in globalThis) {

@@ -17,7 +17,7 @@ const read = key => { try { return localStorage.getItem(key); } catch { return n
 const write = (key, value) => { try { localStorage.setItem(key, value); } catch { /* optional */ } };
 const clock = date => new Date(date).toLocaleTimeString([], { hour:'numeric', minute:'2-digit' });
 const dayName = date => new Date(date).toLocaleDateString([], { weekday:'short' });
-let ctx, baby = null, forecast = null, litter = null, feeders = null, health = [], lastFlags = [], frankie = null;
+let ctx, baby = null, forecast = null, litter = null, feeders = null, health = [], lastFlags = [], frankie = null, hush = null;
 
 // ---------- Quick add ----------
 function draftPayload(draft) {
@@ -25,7 +25,7 @@ function draftPayload(draft) {
 }
 // ---------- Ask the house ----------
 // Questions typed (or said) into the quick-add box or ⌘K get an answer from ask.js.
-const askData = () => ({ now:new Date(), events:ctx.getEvents(), baby, frankie, forecast });
+const askData = () => ({ now:new Date(), events:ctx.getEvents(), baby, frankie, forecast, hush });
 export function askHouse(text) { return isQuestion(text) ? answerQuestion(text, askData()) : null; }
 const VIEW_NAMES = { frankie:'Frankie', calendar:'Calendar', settings:'Settings', today:'Today' };
 export function speak(text, synth = globalThis.speechSynthesis, Utterance = globalThis.SpeechSynthesisUtterance) {
@@ -47,6 +47,7 @@ function initAsk() {
     else if (event.target.closest('[data-ask-close]')) { box.hidden = true; globalThis.speechSynthesis?.cancel(); }
   });
   window.addEventListener('hh:frankie', event => { frankie = event.detail || null; });
+  window.addEventListener('hh:hush', event => { hush = event.detail || null; });
 }
 
 function initQuickAdd() {

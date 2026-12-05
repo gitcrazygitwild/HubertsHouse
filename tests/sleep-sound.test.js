@@ -90,6 +90,18 @@ test('the volume is set after the stream loads, and moving the slider while Hush
   assert.equal(quiet.volumeSet, false, 'not playing: saved for next time'); assert.deepEqual(sonos.volumes, { nursery:12, kitchen:35, living:30 });
 });
 
+test('Today’s quieter/louder change only the volume, keep the other settings, and turn the playing speakers', async () => {
+  const db = fakeDb(), sonos = fakeSonos();
+  const sound = createSleepSound({ db, sonos:async () => sonos.api, streamBase:'https://fn.example/sleepStream', now:() => T0, wait:async () => {} });
+  await sound.saveSettings({ players:['nursery'], auto:false, volume:20 });
+  const off = await sound.changeVolume(30);
+  assert.deepEqual(off.settings, { auto:false, volume:30, players:['nursery'] }, 'nothing else changes'); assert.equal(off.volumeSet, false);
+  await sound.start();
+  const on = await sound.changeVolume(15);
+  assert.equal(on.volumeSet, true); assert.equal(on.state.volume, 15); assert.equal(sonos.volumes.nursery, 15);
+  assert.equal((await sound.light()).volume, 15);
+});
+
 test('speakers that refuse their own volume get the group volume, and a refusal is shown', async () => {
   const db = fakeDb(), sonos = fakeSonos(); let groupOk = true;
   const api = async (path, options = {}) => {
