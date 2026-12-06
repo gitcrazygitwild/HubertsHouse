@@ -205,7 +205,7 @@ function startHousehold(store) {
 }
 // What features.js needs from the calendar here.
 function featureHooks(app) {
-  return { app, db:demo ? null : db, demo, startUpgrades, bathChanged, calendarChanged:() => { renderCalendarFromCache(); homeCalendar?.render(); } };
+  return { app, db:demo ? null : db, demo, startUpgrades, bathChanged, getEvents:() => expandedEvents, calendarChanged:() => { renderCalendarFromCache(); homeCalendar?.render(); } };
 }
 function startUpgrades() {
   const click = id => document.getElementById(id)?.click();

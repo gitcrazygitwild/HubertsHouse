@@ -74,6 +74,11 @@ export function firestoreStore(db, name = 'householdItems') {
     }); }
   };
 }
+// Flights the household tracks (written by the server; Today → Flights reads them).
+export function flightStore(db) {
+  const col = collection(db,'flights');
+  return { subscribe(next) { return onSnapshot(query(col,orderBy('date','desc'),limit(60)),snap => next(snap.docs.map(d => ({id:d.id,...d.data()}))),() => next(null)); } };
+}
 // Whether Huckleberry, Publix and the morning email are working (written by the server only).
 export function healthStore(db) {
   const col = collection(db,'serviceHealth');

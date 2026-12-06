@@ -9,6 +9,7 @@ import { isBathDay, nextBathDay } from './bath-days.js';
 import { birthdaysInRange } from './birthdays-model.js';
 import { lastNight } from './night-insights.js';
 import { whosHot, catsAgree, AGREE_MINUTES } from './prediction-log.js';
+import { flightLabel, flightHeadline, leaveBy, RISK_LABEL, flightPhase } from './flight-model.js';
 
 const DAY = 86400000, WEEKDAYS = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday'];
 const clock = value => new Date(value).toLocaleTimeString('en-US', { hour:'numeric', minute:'2-digit' });
@@ -40,7 +41,7 @@ const onDay = (events, day) => {
 };
 const describeEvent = e => e.allDay ? e.title : `${e.title} at ${clock(e.start)}`;
 
-export function answerQuestion(text, { now = new Date(), events = [], baby = null, frankie = null, forecast = null, hush = null } = {}) {
+export function answerQuestion(text, { now = new Date(), events = [], baby = null, frankie = null, forecast = null, hush = null, flights = null } = {}) {
   const t = String(text || '').toLowerCase().replace(/[’']/g, "'").trim();
   if (!t) return null;
   const name = baby?.name || frankie?.snapshot?.name || 'Frankie';
@@ -97,6 +98,17 @@ export function answerQuestion(text, { now = new Date(), events = [], baby = nul
     const s = hush.state || {};
     if (s.playing) return { answer:`Hush is playing on ${s.speakers === 1 ? 'one speaker' : `${s.speakers || 'the'} speakers`} at volume ${s.volume ?? hush.volume}, since ${clock(s.startedAt)}${s.by === 'auto' ? ' (she fell asleep)' : ''}.`, view:'today' };
     return { answer:`Hush is off.${hush.auto ? ' It starts by itself when a sleep timer starts.' : ' Playing automatically is turned off.'}${s.lastError ? ` Last try didn’t work: ${s.lastError}` : ''}`, view:'today' };
+  }
+  // ---- Flights ----
+  if (/\b(flights?|plane|airport|gate|takeoff|take off|landing|land|depart(?:ure|s)?|delayed?)\b/.test(t) && (/\b(flights?|airport|plane)\b/.test(t) || flights?.flights?.length)) {
+    const tracked = flights?.flights || [];
+    if (!tracked.length) return { answer:'No flights are tracked. Type “track AA 1234 Fri” here, or tap Track on a flight in your calendar.', view:'today' };
+    const r = tracked[0], f = r.status, label = flightLabel(r.ident);
+    if (!f) return { answer:`${label} on ${dateLabel(`${r.date}T12:00:00`)}: FlightAware doesn’t list it yet. Tracking starts about two days before.`, view:'today' };
+    const to = f.destination?.city || f.destination?.code || '', leave = leaveBy(f, flights.settings), phase = flightPhase(f), tz = f.origin?.tz;
+    const leaveLine = leave && phase === 'scheduled' && Date.parse(leave.at) > +now - 3600000 ? ` Leave by ${new Date(leave.at).toLocaleTimeString('en-US', { hour:'numeric', minute:'2-digit', timeZone:tz || undefined })}${f.gate?.origin ? `, gate ${f.gate.origin}` : ''}.` : f.gate?.origin && phase === 'scheduled' ? ` Gate ${f.gate.origin}.` : '';
+    const callLine = r.call && ['some', 'high'].includes(r.call.risk) ? ` Our call: ${RISK_LABEL[r.call.risk].toLowerCase()}${r.call.reasons?.[0] ? `: ${r.call.reasons[0].text}` : '.'}` : r.call?.risk === 'low' ? ' Our call: low delay risk.' : '';
+    return { answer:`${label} to ${to}: ${flightHeadline(f)}.${leaveLine}${callLine}${tracked.length > 1 ? ` (${tracked.length - 1} more tracked.)` : ''}`, view:'today' };
   }
   // ---- Around the house ----
   if (/\b(trash|garbage|recycling|recycle|bins?)\b/.test(t)) {

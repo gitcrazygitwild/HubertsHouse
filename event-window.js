@@ -80,9 +80,12 @@ function openDetailsModal(payload) {
 
   detailsBackdrop?.classList.remove("hidden");
   ctx.scrollToTopSafely(detailsScroll);
+  // flights.js shows a flight number's status here, or offers to track it.
+  window.dispatchEvent(new CustomEvent('hh:details', { detail:{ id:payload.id, title:payload.title || '', start:payload.start, allDay:!!payload.allDay, extendedProps:{ sourceId:payload.id, notes:notesVal, location:detailsWhere.location } } }));
 }
 
 function closeDetailsModal() {
+  window.dispatchEvent(new CustomEvent('hh:details', { detail:null }));
   detailsDocId = null;
   detailsOccurrenceStart = null;
   detailsBackdrop?.classList.add("hidden");

@@ -84,6 +84,8 @@ async function fixture(options = {}) {
   await module('smart-home.js',['isOutdoor','weatherFlags','nextUp','untilText']);
   await module('free-nights.js',['freeEvenings','dateNightDraft']);
   await module('sky.js',['skyState','skyArt']);
+  await module('flight-model.js',[]);
+  await module('flight-spot.js',[]);
   await module('ask.js',['answerQuestion','isQuestion','daysAsked','SAMPLE_QUESTIONS']);
   await module('upgrades.js',['initUpgrades'],'const esc=escapeHTML;');
   await module('newsletter-settings.js',['initNewsletterSettings','lastTestNote'],'const esc=escapeHTML;');
@@ -114,6 +116,7 @@ async function fixture(options = {}) {
   await module('birthdays.js',['sampleBirthdays','birthdayPanelHTML','initBirthdays'],'const esc=escapeHTML;');
   await module('reminders-settings.js',['initReminders','remindersHTML','pushSupport','keyBytes']);
   await module('sleep-sound-settings.js',['initSleepSound','sleepSoundHTML','nowPlayingText','streamBase']);
+  await module('flights.js',['initFlights','flightCardHTML','flightsPanelHTML','flightSettingsHTML','sampleFlights','upcomingFlights'],'const esc=escapeHTML;');
   await module('features.js',['startParts','featureParts','startFeatures','showStartupProblems','startupProblemText']);
   if (options.breakPart) { const real = w[options.breakPart]; w[options.breakPart] = () => { const e = new Error('broken on purpose'); e.code = 'invalid-argument'; throw e; }; w.__realPart = real; }
   await module('event-window.js',['connectEventWindow','initDateEditor','wireEventWindow','openEventModal','openTaskModal','persistMovedEvent','updateEventOverlap','defaultCalendar','drawDetailsWhere']);
@@ -964,11 +967,34 @@ test('asking the house a question in the quick-add box answers it instead of add
   assert.deepEqual(errors,[]);
 });
 
+test('Flights in preview: the Today card, Now & Next, quick add, an event’s details and Settings', async t => {
+  const {dom,w,doc,errors}=await fixture(); t.after(() => dom.window.close());
+  const card=doc.getElementById('flightsCard'), panel=doc.getElementById('flightsPanel');
+  assert.equal(card.hidden,false,'sample flights show on Today');
+  assert.match(panel.textContent,/AA 1234/); assert.match(panel.textContent,/Our call: Some delay risk/); assert.match(panel.textContent,/Your plane \(AA 552 from CLT\) gets in/);
+  assert.match(panel.textContent,/Leave by/); assert.match(panel.textContent,/Tracking starts/); assert.match(panel.textContent,/within 15 minutes on 1 of 1 flight/);
+  const tile=doc.querySelector('[data-nn-flight]'); assert.ok(tile,'a Now & Next tile for the flight'); assert.match(tile.closest('.nn-flight, .nn-flight-warn').textContent,/AA 1234 to Boston/);
+  const input=doc.getElementById('quickAddInput'); input.value='track UA 567 Fri'; input.dispatchEvent(new w.Event('input',{bubbles:true}));
+  assert.match(doc.getElementById('quickAddPreview').textContent,/Track ✈️ UA 567 \(United\) on Fri/);
+  doc.getElementById('quickAddForm').dispatchEvent(new w.Event('submit',{bubbles:true,cancelable:true})); await settle();
+  assert.equal(input.value,''); assert.match(panel.textContent,/UA 567/);
+  const later=new Date(Date.now()+5*86400000); later.setHours(9,0,0,0);
+  w.dispatchEvent(new w.CustomEvent('hh:details',{detail:{id:'x',title:'Fly home DL 88',start:later.toISOString(),allDay:false,extendedProps:{sourceId:'x',notes:'',location:''}}}));
+  const details=doc.getElementById('detailsFlight'); assert.equal(details.hidden,false); assert.match(details.textContent,/DL 88/);
+  details.querySelector('[data-flight-track-detail]').click(); await settle();
+  assert.match(details.textContent,/Show on Today/); assert.match(panel.textContent,/DL 88/);
+  w.dispatchEvent(new w.CustomEvent('hh:details',{detail:null})); assert.equal(details.hidden,true);
+  const settings=doc.getElementById('flightSettingsPanel');
+  assert.match(settings.textContent,/FlightAware key goes here/); assert.equal(settings.querySelector('[data-flight-setting="homeAirport"]').value,'RIC');
+  assert.deepEqual(errors,[]);
+});
+
 test('Settings → Reminders on this phone: the preview explains it; each state says what to do', async t => {
   const {dom,w,doc,errors}=await fixture(); t.after(() => dom.window.close());
   const panel=doc.getElementById('remindersPanel');
-  assert.match(panel.textContent,/This preview doesn’t turn any on/); assert.equal(panel.querySelectorAll('[data-push-pref]').length,4);
+  assert.match(panel.textContent,/This preview doesn’t turn any on/); assert.equal(panel.querySelectorAll('[data-push-pref]').length,5);
   assert.equal(panel.querySelector('[data-push-pref="nap"]').checked,false,'nap reminders start off');
+  assert.equal(panel.querySelector('[data-push-pref="flight"]').checked,true,'flight alerts start on');
   assert.ok([...panel.querySelectorAll('[data-push-pref]')].every(box => box.disabled));
   assert.match(w.remindersHTML({ supported:false, reason:'ios-tab' }),/Add to Home Screen/);
   assert.match(w.remindersHTML({ supported:true, permission:'denied' }),/Settings → Notifications → Hubert’s House/);
