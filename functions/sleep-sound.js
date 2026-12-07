@@ -5,7 +5,9 @@
 //   which speakers (none chosen = every speaker).
 // - Start: note each speaker's group and volume, put the chosen speakers in one group, set
 //   the volume, then load the stream (it fades in over 30 seconds by itself) and set the
-//   volume again, since a new session can change it.
+//   volume again, since a new session can change it. Sonos sometimes answers a moment
+//   late, or lists no speakers just then, so a start that hits that waits and tries again
+//   (twice, a few seconds apart) before giving up.
 // - Volume: changing it in Settings while Hush plays turns the speakers to it right away.
 // - Stop: if Hush is still what's playing, turn it down in two steps, pause, and put the
 //   groups and volumes back. If someone has since played something else, leave it alone.
@@ -20,6 +22,9 @@ export const DEFAULT_SETTINGS = { auto:true, volume:20, players:null };
 const APP = { appId:'com.hubertshouse.sleep', appContext:'household-home' };
 const enc = encodeURIComponent;
 const isId = value => typeof value === 'string' && /^[\w.:-]{1,64}$/.test(value);
+// A hiccup worth trying again: Sonos busy or late, speakers regrouped or not listed for a moment.
+export const RETRY_WAITS = [2000, 5000];
+export const passing = error => ['unavailable', 'aborted', 'deadline-exceeded', 'resource-exhausted', 'internal'].includes(error?.code) || ['TypeError', 'AbortError', 'TimeoutError'].includes(error?.name);
 
 export function cleanSettings(input = {}) {
   const volume = Math.round(Number(input.volume ?? DEFAULT_SETTINGS.volume));
@@ -53,7 +58,7 @@ export function decide(timer, settings, state, now) {
     if (sameSleep(timer, state?.skippedTimer, state?.skippedStart, state?.stoppedAt)) return { action:null, why:'skipped' };   // stopped by hand this sleep
     if (sameSleep(timer, state?.timerId, state?.timerStart, state?.startedAt)) return { action:null, why:'once' };              // once per sleep
     if (timer.start && now - Date.parse(timer.start) > 12 * 3600000) return { action:null, why:'old' };
-    if (state?.failedAt && now - state.failedAt < 5 * 60000) return { action:null, why:'retry' };             // Sonos was unreachable a moment ago
+    if (state?.failedAt && now - state.failedAt < 90000) return { action:null, why:'retry' };                 // Sonos failed just now; the 2-minute check tries again
     return { action:'start', why:'asleep' };
   }
   return playing && state.timerId != null ? { action:'stop', why:'awake' } : { action:null, why:'awake' }; // she woke: stop what a sleep started
@@ -66,10 +71,21 @@ export function createSleepSound({ db, sonos, streamBase, connected = async () =
   const ref = db.doc('privateSleepSound/home');
   async function read() { const data = (await ref.get()).data() || {}; return { settings:cleanSettings(data.settings || {}), state:data.state || { playing:false }, seen:data.seen || null }; }
   const save = state => ref.set({ state }, { merge:true });
-  async function household(api) {
+  // The speakers right now. An account can have more than one Sonos household (the first
+  // listed may be an old, empty one), so use the one with the chosen speakers.
+  async function speakers(api, wanted = null) {
     const { households = [] } = await api('/households');
-    if (!households[0]?.id) fail('failed-precondition', 'Sonos didn’t list any speakers for this account.');
-    return households[0].id;
+    const homes = households.map(h => h?.id).filter(Boolean);
+    if (!homes.length) fail('failed-precondition', 'Sonos didn’t list any speakers for this account.');
+    let first = null;
+    for (const home of homes) {
+      const { groups = [], players = [] } = await api(`/households/${enc(home)}/groups`);
+      const chosen = wanted ? players.filter(p => wanted.includes(p.id)) : players;
+      const found = { home, groups, players, chosen };
+      if (chosen.length) return found;
+      if (!first || (!first.players.length && players.length)) first = found;
+    }
+    return first;
   }
   const publicSeen = seen => seen ? { at:seen.at, active:!!seen.active, why:seen.why || null } : null;
   const publicState = (state, t) => ({ playing:isPlaying(state, t), startedAt:state.startedAt || null, by:state.by || null, speakers:state.playerIds?.length || 0, volume:state.volume ?? null, lastError:state.lastError || null, stoppedAt:state.stoppedAt || null });
@@ -96,14 +112,15 @@ export function createSleepSound({ db, sonos, streamBase, connected = async () =
     // Started by hand while Frankie sleeps: treat it as that sleep's, so it stops when she wakes.
     if (!timer && seen?.active && t - seen.at < 10 * 60000) timer = seen;
     const sleep = timer ? sleepOf(timer) : { timerId:null, timerStart:null };
-    try {
-      const api = await sonos(), home = await household(api);
-      const { groups = [], players = [] } = await api(`/households/${enc(home)}/groups`);
-      const chosen = settings.players ? players.filter(p => settings.players.includes(p.id)) : players;
-      if (!chosen.length) fail('failed-precondition', 'None of the chosen speakers are online. Check the speakers in Settings.');
+    let before = null;                                       // how the speakers were, from the first try that saw them
+    const attempt = async () => {
+      const api = await sonos(), { home, groups, chosen } = await speakers(api, settings.players);
+      if (!chosen.length) fail('unavailable', settings.players ? 'Sonos didn’t list the chosen speakers. Are they on? You can pick others in Settings.' : 'Sonos didn’t list any speakers. Are they on?');
       const ids = chosen.map(p => p.id);
-      const before = { groups:groups.filter(g => g.playerIds?.some(id => ids.includes(id))).map(g => ({ coordinatorId:g.coordinatorId, playerIds:g.playerIds.filter(id => ids.includes(id)) })), volumes:{} };
-      await Promise.all(ids.map(async id => { const v = await api(`/players/${enc(id)}/playerVolume`).catch(() => null); if (Number.isFinite(v?.volume) && !v.fixed) before.volumes[id] = v.volume; }));
+      if (!before) {
+        before = { groups:groups.filter(g => g.playerIds?.some(id => ids.includes(id))).map(g => ({ coordinatorId:g.coordinatorId, playerIds:g.playerIds.filter(id => ids.includes(id)) })), volumes:{} };
+        await Promise.all(ids.map(async id => { const v = await api(`/players/${enc(id)}/playerVolume`).catch(() => null); if (Number.isFinite(v?.volume) && !v.fixed) before.volumes[id] = v.volume; }));
+      }
       const { group } = await api(`/households/${enc(home)}/groups/createGroup`, { method:'POST', body:{ playerIds:ids } });
       if (!group?.id) fail('unavailable', 'Sonos didn’t group the speakers. Try again.');
       await applyVolume(api, group.id, ids, settings.volume);
@@ -116,6 +133,12 @@ export function createSleepSound({ db, sonos, streamBase, connected = async () =
         lastError:took ? null : 'Hush is playing, but Sonos wouldn’t change the volume. Use the Sonos app to set it.' };
       await ref.set({ state:next });
       return { started:true, state:publicState(next, startedAt) };
+    };
+    try {
+      for (let n = 0; ; n++) {
+        try { return await attempt(); }
+        catch (error) { if (n >= RETRY_WAITS.length || !passing(error)) throw error; await wait(RETRY_WAITS[n]); }
+      }
     } catch (error) {
       await save({ ...state, starting:null, failedAt:now(), lastError:String(error?.message || 'Sonos didn’t answer.').slice(0, 200) }).catch(() => {});
       throw error;
@@ -166,13 +189,12 @@ export function createSleepSound({ db, sonos, streamBase, connected = async () =
     async light() { const t = now(), { settings, state, seen } = await read(); return { connected:await connected().catch(() => false), auto:settings.auto, volume:settings.volume, state:publicState(state, t), seen:publicSeen(seen) }; },
     async status() {
       const t = now(), { settings, state, seen } = await read();
-      let speakers = null, problem = null;
+      let list = null, problem = null;
       try {
-        const api = await sonos(), home = await household(api);
-        const { players = [] } = await api(`/households/${enc(home)}/groups`);
-        speakers = players.map(p => ({ id:String(p.id), name:String(p.name || 'Speaker').slice(0, 60) })).sort((a, b) => a.name.localeCompare(b.name));
+        const { players } = await speakers(await sonos());
+        list = players.map(p => ({ id:String(p.id), name:String(p.name || 'Speaker').slice(0, 60) })).sort((a, b) => a.name.localeCompare(b.name));
       } catch (error) { problem = error?.message || 'Sonos didn’t answer.'; }
-      return { settings, state:publicState(state, t), seen:publicSeen(seen), speakers, problem };
+      return { settings, state:publicState(state, t), seen:publicSeen(seen), speakers:list, problem };
     },
     async saveSettings(input) {
       const settings = cleanSettings(input), { state } = await read();

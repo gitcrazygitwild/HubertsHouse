@@ -207,3 +207,45 @@ test('the stream: a live window that starts with the fade-in, then the cycle for
   assert.equal(streamResponse(`/${start}/live.m3u8`, T0 + 17 * 3600000).status, 404, 'ends after 16 hours');
   assert.equal(streamResponse('/../secrets', T0).status, 404);
 });
+
+test('a Sonos hiccup at the start (late answer, no speakers listed for a moment) is tried again before it gives up', async () => {
+  const db = fakeDb(), sonos = fakeSonos(), waits = []; let hiccups = 1, empty = 1;
+  const late = Object.assign(new Error('Sonos didn’t answer (503). Are the speakers online?'), { code:'unavailable' });
+  const api = async (path, options = {}) => {
+    if (path === '/households/hh1/groups' && empty > 0) { empty--; return { groups:[], players:[] }; }
+    if (path.endsWith('/playbackSession') && hiccups > 0) { hiccups--; throw late; }
+    return sonos.api(path, options);
+  };
+  const sound = createSleepSound({ db, sonos:async () => api, streamBase:'https://fn.example/sleepStream', now:() => T0, wait:async ms => { waits.push(ms); } });
+  const started = await sound.start({ by:'auto' });
+  assert.equal(started.started, true, 'no speakers listed, then a 503, then it plays');
+  assert.deepEqual(waits, [2000, 5000]);
+  assert.deepEqual((await sound.read()).state.before.volumes, { nursery:12, kitchen:35, living:30 }, 'how things were comes from before Hush touched them');
+  await sound.stop();
+  assert.deepEqual(sonos.volumes, { nursery:12, kitchen:35, living:30 });
+
+  const down = createSleepSound({ db:fakeDb(), sonos:async () => async () => { throw late; }, streamBase:'x', now:() => T0, wait:async ms => { waits.push(ms); } });
+  waits.length = 0;
+  await assert.rejects(down.start(), /Are the speakers online/);
+  assert.deepEqual(waits, [2000, 5000], 'three tries, then it gives up');
+  assert.match((await down.read()).state.lastError, /503/);
+  const signedOut = createSleepSound({ db:fakeDb(), sonos:async () => async () => { throw Object.assign(new Error('Sonos signed this house out.'), { code:'unauthenticated' }); }, streamBase:'x', now:() => T0, wait:async ms => { waits.push(ms); } });
+  waits.length = 0;
+  await assert.rejects(signedOut.start(), /signed this house out/);
+  assert.deepEqual(waits, [], 'signed out: no point trying again');
+  assert.equal(plan({ active:true, uuid:'n', start:new Date(T0).toISOString() }, cleanSettings({}), { playing:false, failedAt:T0 - 2 * 60000 }, T0), 'start', 'the 2-minute check tries again on its next run');
+});
+
+test('an account with an empty Sonos household listed first still finds the speakers', async () => {
+  const db = fakeDb(), sonos = fakeSonos();
+  const api = async (path, options = {}) => {
+    if (path === '/households') return { households:[{ id:'old' }, { id:'hh1' }] };
+    if (path === '/households/old/groups') return { groups:[], players:[] };
+    return sonos.api(path, options);
+  };
+  const sound = createSleepSound({ db, sonos:async () => api, streamBase:'https://fn.example/sleepStream', now:() => T0, wait:async () => {} });
+  assert.deepEqual((await sound.status()).speakers.map(s => s.name), ['Kitchen', 'Living Room', 'Nursery']);
+  const started = await sound.start();
+  assert.equal(started.state.speakers, 3);
+  assert.equal((await sound.read()).state.household, 'hh1');
+});
