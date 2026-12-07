@@ -15,7 +15,7 @@ test('Settings is grouped, every card sits in one group, and each jump chip name
     settingsFrankie:['huckleberrySettings', 'sleepSoundSettings', 'siriSettings', 'bathSettings'],
     settingsCalendar:['calendarSettings', 'flightSettings', 'birthdaySettings', 'trashSettings'],
     settingsAlerts:['remindersSettings', 'newsletterSettings'],
-    settingsDevices:['litterSettings', 'feederSettings', 'devicesSettings'],
+    settingsDevices:['litterSettings', 'feederSettings', 'devicesSettings', 'thermostatSettings'],
     settingsApp:['appearanceSettings', 'installSettings', 'monitorSettings', 'healthSettings'],
     settingsHousehold:['householdSettings']
   };
@@ -26,7 +26,7 @@ test('Settings is grouped, every card sits in one group, and each jump chip name
 
 test('searching Settings: titles, eyebrows, other names people use, and every word must match', async () => {
   const document = await page(), index = settingsIndex(document), ids = q => findSettings(q, index).map(s => s.id);
-  assert.equal(index.length, 18);
+  assert.equal(index.length, 19);
   const flights = index.find(s => s.id === 'flightSettings');
   assert.deepEqual([flights.title, flights.groupName, flights.icon], ['Flights', 'Calendar & travel', '📅']);
   assert.equal(index.find(s => s.id === 'appearanceSettings').title, 'Look & theme', 'a card can be renamed for search with data-title');
@@ -40,7 +40,9 @@ test('searching Settings: titles, eyebrows, other names people use, and every wo
   assert.ok(ids('sonos').includes('devicesSettings') && ids('sonos').includes('sleepSoundSettings'));
   assert.ok(ids('pets').includes('litterSettings'), 'the group name counts');
   assert.deepEqual(ids('kayak'), []);
-  assert.equal(ids('').length, 18, 'an empty search shows everything');
+  assert.equal(ids('').length, 19, 'an empty search shows everything');
+  assert.deepEqual(ids('thermostat'), ['thermostatSettings']);
+  assert.deepEqual(ids('air conditioning'), ['thermostatSettings']);
   assert.equal(matchesSetting(flights, 'flight zebra'), false, 'every word has to match');
   assert.equal(matchesSetting(flights, 'Ãirport'.replace('Ã', 'a')), true);
 });

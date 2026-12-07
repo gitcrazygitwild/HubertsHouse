@@ -325,3 +325,26 @@ Data and permissions:
 - `privateFlightSettings/home`: server only.
 - No new Cloud permission or secret is needed.
 - The AeroAPI, FAA and forecast parsing was written defensively without live access from CI. If a field looks wrong, compare it with a real response before changing the model.
+
+## 11. Honeywell thermostat (optional)
+
+What it does:
+- **Devices → Thermostat:** each thermostat on the account, with the temperature and humidity inside and what it's doing (heating, cooling, idle). You can:
+  - change the heat and cool setpoints with − and ＋ (sent when the tapping stops);
+  - switch the mode (heat, cool, auto, off) and the fan (auto, on, circulate), where the thermostat supports them;
+  - resume the schedule after a change, or keep a temperature until you change it.
+- **Now & Next:** a 🌡️ tile when a thermostat is offline, or the house is below 60°F or above 85°F.
+- **Ask the house:** "how warm is it inside?" or "is the heat on?" answers from the last reading.
+
+Connect it:
+1. Use the account from the **Total Connect Comfort** app (`mytotalconnectcomfort.com`). Newer thermostats set up in the **Honeywell Home** app (T5, T6, T9, Lyric) use a different system and won't show up.
+2. In the app, open **Settings → Pets & devices → Honeywell thermostat**, enter the email and password, and tap **Connect thermostat**.
+   - TCC has no tokens or app keys, so the email and password are stored encrypted (the `CREDENTIAL_ENCRYPTION_KEY` secret), with TCC's session cookies, in server-only `privateThermostat/home`. They're used only to sign back in when TCC signs the house out, and are never logged.
+
+How it works (`functions/thermostat.js`, the `thermostat` callable):
+- It's unofficial: the same Total Connect Comfort website calls Home Assistant uses (`/portal` sign-in, `GetLocationListData`, `CheckDataSession`, `SubmitControlScreenChanges`). A change on Honeywell's side can break it.
+- Readings are cached for 2 minutes, so both phones share one lookup. Devices refreshes every 3 minutes while it's open.
+- To avoid locking the TCC account, it signs in again at most once per request, never within 3 minutes of the last sign-in, and stops trying altogether when TCC rejects the password. Settings then asks you to connect again.
+- Only the names of TCC's fields are logged (as "TCC fields"), never the values, the email or the password.
+- `privateThermostat/home`: server only. No new Cloud permission or secret is needed.
+- It was written without live access to TCC from CI. If a reading looks wrong, compare it with a real `CheckDataSession` response before changing `readThermostat`.

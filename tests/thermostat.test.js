@@ -1,0 +1,160 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { randomBytes } from 'node:crypto';
+const { createThermostat, createTccClient, readThermostat, planChange, applySettings, readCookies, cookieHeader, quarterHourClock } = await import('../functions/thermostat.js');
+const { encryptCredential, decryptCredential } = await import('../functions/crypto.js');
+
+const KEY = randomBytes(32).toString('base64'), NOW = Date.parse('2026-12-07T15:00:00Z');
+function fakeDb() {
+  const docs = new Map();
+  return { docs, doc:path => ({ get:async () => ({ exists:docs.has(path), data:() => structuredClone(docs.get(path)) }),
+    set:async (data, opts) => { docs.set(path, opts?.merge ? { ...(docs.get(path) || {}), ...structuredClone(data) } : structuredClone(data)); }, delete:async () => { docs.delete(path); } }) };
+}
+// One reading as TCC's CheckDataSession sends it: heating to 70, cooling at 78, on the schedule.
+const SESSION = ({ ui = {}, fan = {}, live = true } = {}) => ({ success:true, deviceLive:live, communicationLost:false, latestData:{ hasFan:true,
+  uiData:{ DispTemperature:72, HeatSetpoint:70, CoolSetpoint:78, DisplayUnits:'F', StatusHeat:0, StatusCool:0, HeatNextPeriod:68, CoolNextPeriod:68,
+    HeatLowerSetptLimit:40, HeatUpperSetptLimit:90, CoolLowerSetptLimit:50, CoolUpperSetptLimit:99, Deadband:3, SystemSwitchPosition:1,
+    SwitchHeatAllowed:true, SwitchCoolAllowed:true, SwitchOffAllowed:true, SwitchAutoAllowed:true, SwitchEmergencyHeatAllowed:false,
+    IndoorHumidity:41, IndoorHumiditySensorAvailable:true, IndoorHumiditySensorNotFault:true, OutdoorTemperature:128, OutdoorTemperatureAvailable:false,
+    EquipmentOutputStatus:1, ScheduleCapable:true, ...ui },
+  fanData:{ fanMode:0, fanModeAutoAllowed:true, fanModeOnAllowed:true, fanModeCirculateAllowed:true, fanModeFollowScheduleAllowed:false, fanIsRunning:true, ...fan } } });
+const LOCATION = { LocationID:9001, Name:'Home', Devices:[{ DeviceID:123456, Name:'Hallway', MacID:'00D02D000000' }] };
+
+// The TCC website: sign-in sets cookies and redirects; data needs the session; it can end a session.
+function tcc({ password = 'right', offline = false } = {}) {
+  const calls = []; let session = null, logins = 0, reading = SESSION({ live:!offline });
+  const reply = (status, { json, html, location, cookies = [] } = {}) => ({ status, ok:status >= 200 && status < 300,
+    headers:{ get:name => ({ 'content-type':json !== undefined ? 'application/json; charset=utf-8' : 'text/html', location })[name.toLowerCase()] ?? null, getSetCookie:() => cookies },
+    json:async () => json, text:async () => html || '' });
+  const fetch = async (url, init = {}) => {
+    const { pathname, search } = new URL(url), cookie = init.headers?.cookie || '', method = init.method || 'GET';
+    calls.push({ method, path:pathname, search, body:init.body, cookie, redirect:init.redirect });
+    const signedIn = session && cookie.includes(`.ASPXAUTH_TRUEHOME=${session}`);
+    if (pathname === '/portal' && method === 'POST') {
+      logins += 1;
+      const form = new URLSearchParams(init.body);
+      if (form.get('Password') !== password) return reply(200, { html:'<form>Invalid username or password</form>' });
+      session = `S${logins}`;
+      return reply(302, { location:'/portal/', cookies:[`.ASPXAUTH_TRUEHOME=${session}; expires=Mon, 07-Dec-2126 15:00:00 GMT; path=/; HttpOnly`, 'ASP.NET_SessionId=abc; path=/'] });
+    }
+    if (pathname === '/portal' || pathname === '/portal/') return reply(200, { html:'<html>portal</html>' });
+    if (!signedIn) return reply(302, { location:'/portal/?ReturnUrl=%2fportal' });
+    if (pathname === '/portal/Location/GetLocationListData/') return reply(200, { json:[LOCATION] });
+    if (pathname === '/portal/Device/CheckDataSession/123456') return reply(200, { json:reading });
+    if (pathname === '/portal/Device/SubmitControlScreenChanges') { reading = applySettings(reading, JSON.parse(init.body)); return reply(200, { json:{ success:1 } }); }
+    return reply(404, { html:'nope' });
+  };
+  return { fetch, calls, logins:() => logins, endSession:() => { session = 'gone'; }, setPassword:p => { password = p; } };
+}
+const service = (fake, { db = fakeDb(), now = () => NOW, log = () => {} } = {}) => ({ db, home:createThermostat({ db, key:() => KEY, encrypt:encryptCredential, decrypt:decryptCredential, client:createTccClient({ fetch:fake.fetch }), now, log }) });
+
+test('a TCC reading becomes a simple thermostat; what TCC doesn’t have stays hidden', () => {
+  assert.deepEqual(readThermostat(LOCATION.Devices[0], SESSION(), LOCATION), {
+    id:'123456', name:'Hallway', place:'Home', online:true, unit:'F', temperature:72, humidity:41, outdoor:null,
+    mode:'heat', modes:['heat', 'cool', 'auto', 'off'], heat:70, cool:78, heatRange:[40, 90], coolRange:[50, 99], deadband:3, scheduled:true,
+    hold:'schedule', holdUntil:null, running:'heat', fan:{ mode:'auto', modes:['auto', 'on', 'circulate'], running:true } });
+  const held = readThermostat({ DeviceID:1 }, SESSION({ ui:{ StatusHeat:1, HeatNextPeriod:68, EquipmentOutputStatus:0 }, fan:{ fanIsRunning:false } }));
+  assert.deepEqual([held.hold, held.holdUntil, held.running, held.name], ['temporary', '17:00', 'idle', 'Thermostat']);
+  const auto = readThermostat({ DeviceID:1 }, SESSION({ ui:{ SystemSwitchPosition:5, StatusCool:2 } }));
+  assert.deepEqual([auto.mode, auto.hold], ['auto', 'permanent'], 'in auto, the side that is holding counts');
+  const bare = readThermostat({ DeviceID:2 }, { deviceLive:true, communicationLost:true, latestData:{ uiData:{ DispTemperature:21.5, DisplayUnits:'C' } } });
+  assert.deepEqual([bare.online, bare.unit, bare.temperature, bare.humidity, bare.fan, bare.running, bare.mode], [false, 'C', 21.5, null, null, null, null]);
+  assert.equal(quarterHourClock(0), '00:00'); assert.equal(quarterHourClock(95), '23:45'); assert.equal(quarterHourClock(96), null);
+});
+
+test('changes: limits, the schedule becomes a hold, the other setpoint keeps its distance, modes and fan only when allowed', () => {
+  const s = SESSION();
+  assert.deepEqual(planChange(s, { heat:71 }), { HeatSetpoint:71, CoolSetpoint:78, StatusHeat:1, StatusCool:1 }, 'on the schedule: hold until the next change');
+  assert.deepEqual(planChange(s, { heat:76 }), { HeatSetpoint:76, CoolSetpoint:79, StatusHeat:1, StatusCool:1 }, 'cool moves up to stay 3° away');
+  assert.deepEqual(planChange(s, { cool:72 }), { CoolSetpoint:72, HeatSetpoint:69, StatusHeat:1, StatusCool:1 });
+  assert.deepEqual(planChange(SESSION({ ui:{ StatusHeat:2, StatusCool:2 } }), { heat:68 }), { HeatSetpoint:68, CoolSetpoint:78 }, 'already holding: stays held');
+  assert.deepEqual(planChange(SESSION({ ui:{ ScheduleCapable:false } }), { heat:68 }), { HeatSetpoint:68, CoolSetpoint:78 }, 'no schedule: no hold');
+  assert.deepEqual(planChange(SESSION({ ui:{ DisplayUnits:'C', HeatLowerSetptLimit:4.5, HeatUpperSetptLimit:32, CoolSetpoint:26, Deadband:0 } }), { heat:21.3 }), { HeatSetpoint:21.5, CoolSetpoint:26, StatusHeat:1, StatusCool:1 }, 'Celsius in halves');
+  assert.throws(() => planChange(s, { heat:95 }), /Choose 40° to 90°/);
+  assert.throws(() => planChange(s, { heat:'warm' }), /Choose 40° to 90°/);
+  assert.deepEqual(planChange(s, { mode:'cool' }), { SystemSwitch:3 });
+  assert.deepEqual(planChange(s, { mode:'auto' }), { SystemSwitch:4 });
+  assert.throws(() => planChange(s, { mode:'emheat' }), /can’t switch to emergency heat/);
+  assert.throws(() => planChange(s, { mode:'turbo' }), /can’t switch/);
+  assert.deepEqual(planChange(s, { hold:'schedule' }), { StatusHeat:0, StatusCool:0 });
+  assert.deepEqual(planChange(s, { hold:'permanent' }), { StatusHeat:2, StatusCool:2 });
+  assert.throws(() => planChange(s, { hold:'forever' }), /can’t do that/);
+  assert.deepEqual(planChange(s, { fan:'circulate' }), { FanMode:2 });
+  assert.throws(() => planChange(s, { fan:'schedule' }), /fan can’t do that/);
+  assert.throws(() => planChange(s, {}), /Choose a change/);
+  const after = readThermostat({ DeviceID:1 }, applySettings(s, planChange(s, { heat:71 })));
+  assert.deepEqual([after.heat, after.hold, after.holdUntil], [71, 'temporary', '17:00'], 'how it reads once the change lands');
+});
+
+test('cookies: kept across a redirect, and an empty one ends that cookie', () => {
+  const jar = readCookies({ headers:{ getSetCookie:() => ['.ASPXAUTH_TRUEHOME=abc; expires=bad date; path=/', 'ASP.NET_SessionId=s1; path=/'] } });
+  assert.equal(cookieHeader(jar), '.ASPXAUTH_TRUEHOME=abc; ASP.NET_SessionId=s1');
+  readCookies({ headers:{ getSetCookie:() => ['.ASPXAUTH_TRUEHOME=; expires=Thu, 01-Jan-1970 00:00:00 GMT; path=/'] } }, jar);
+  assert.deepEqual(Object.keys(jar), ['ASP.NET_SessionId']);
+});
+
+test('connecting signs in like the TCC website, keeps the sign-in encrypted, and reads the thermostats', async () => {
+  const fake = tcc(), fields = [], { db, home } = service(fake, { log:(message, data) => fields.push(data.fields) });
+  const result = await home.connect('uid-1', { email:' Someone@Example.com ', password:'right' });
+  assert.equal(result.thermostats.length, 1); assert.equal(result.thermostats[0].temperature, 72);
+  const login = fake.calls.find(c => c.method === 'POST' && c.path === '/portal');
+  assert.equal(new URLSearchParams(login.body).get('UserName'), 'Someone@Example.com');
+  assert.equal(login.search, '', 'the password goes in the body, never the address');
+  assert.equal(login.redirect, 'manual', 'redirects are followed by hand so their cookies are kept');
+  assert.match(fake.calls.find(c => c.path === '/portal/Location/GetLocationListData/').cookie, /\.ASPXAUTH_TRUEHOME=S1/);
+  const stored = db.docs.get('privateThermostat/home'), raw = JSON.stringify(stored);
+  assert.ok(!raw.includes('right') && !raw.toLowerCase().includes('someone@example.com'), 'no plain email or password in the document');
+  assert.deepEqual(decryptCredential(stored.credential, KEY, 'tcc:household').jar['.ASPXAUTH_TRUEHOME'], 'S1');
+  assert.ok(fields[0].includes('DispTemperature') && !JSON.stringify(fields).includes('72'), 'only field names are logged');
+  assert.deepEqual(await home.status(), { connected:true, needsReconnect:false, connectedAt:new Date(NOW).toISOString() });
+
+  const wrong = service(tcc({ password:'other' }));
+  await assert.rejects(wrong.home.connect('uid-1', { email:'a@b.co', password:'right' }), error => error.code === 'permission-denied' && /didn’t accept/.test(error.message));
+  assert.equal(wrong.db.docs.size, 0, 'nothing saved');
+  await assert.rejects(home.connect('uid-1', { email:'not an email', password:'x' }), /email/);
+});
+
+test('readings are cached for two minutes; an ended session signs in again once, and not again too soon', async () => {
+  const fake = tcc(); let t = NOW; const { db, home } = service(fake, { now:() => t });
+  await home.connect('uid-1', { email:'a@b.co', password:'right' });
+  const before = fake.calls.length;
+  await home.snapshot();
+  assert.equal(fake.calls.length, before, 'cached');
+  t += 3 * 60000; fake.endSession();
+  const fresh = await home.snapshot();
+  assert.equal(fresh.thermostats[0].name, 'Hallway'); assert.equal(fake.logins(), 2, 'signed in again once');
+  assert.equal(decryptCredential(db.docs.get('privateThermostat/home').credential, KEY, 'tcc:household').jar['.ASPXAUTH_TRUEHOME'], 'S2', 'the new session is kept');
+  t += 30000; fake.endSession();
+  await assert.rejects(home.snapshot({ force:true }), error => error.code === 'unavailable' && /few minutes/.test(error.message));
+  assert.equal(fake.logins(), 2, 'no sign-in within three minutes of the last');
+  t += 5 * 60000; fake.setPassword('changed');
+  await assert.rejects(home.snapshot({ force:true }), error => error.code === 'unauthenticated' && /Connect it again/.test(error.message));
+  assert.deepEqual(await home.status(), { connected:true, needsReconnect:true, connectedAt:new Date(NOW).toISOString() }, 'a changed password asks for reconnecting');
+  const tries = fake.logins(), asks = fake.calls.length; t += 10 * 60000;
+  await assert.rejects(home.snapshot(), /Connect it again/);
+  assert.equal(fake.logins(), tries, 'once it needs reconnecting, the old password is never tried again');
+  assert.equal(fake.calls.length, asks, 'nor anything else');
+  await home.connect('uid-1', { email:'a@b.co', password:'changed' });
+  assert.equal((await home.status()).needsReconnect, false, 'reconnecting clears it');
+});
+
+test('a change checks the latest reading, sends every field TCC expects, and updates the cache', async () => {
+  const fake = tcc(), { db, home } = service(fake);
+  await home.connect('uid-1', { email:'a@b.co', password:'right' });
+  const done = await home.change('123456', { heat:68 });
+  assert.equal(done.thermostat.heat, 68); assert.equal(done.thermostat.hold, 'temporary');
+  const sent = JSON.parse(fake.calls.find(c => c.path === '/portal/Device/SubmitControlScreenChanges').body);
+  assert.deepEqual(sent, { DeviceID:123456, SystemSwitch:null, HeatSetpoint:68, CoolSetpoint:78, HeatNextPeriod:null, CoolNextPeriod:null, StatusHeat:1, StatusCool:1, FanMode:null });
+  assert.equal(fake.calls.filter(c => c.path === '/portal/Location/GetLocationListData/').length, 1, 'the cached list saves a request');
+  assert.equal(db.docs.get('privateThermostat/home').cache.thermostats[0].heat, 68);
+  await home.change('123456', { hold:'schedule' });
+  assert.equal((await home.snapshot({ force:true })).thermostats[0].hold, 'schedule');
+  await assert.rejects(home.change('999', { heat:68 }), error => error.code === 'not-found');
+  await assert.rejects(home.change('../x', { heat:68 }), error => error.code === 'invalid-argument');
+
+  const off = service(tcc({ offline:true }));
+  await off.home.connect('uid-1', { email:'a@b.co', password:'right' });
+  await assert.rejects(off.home.change('123456', { heat:68 }), /Hallway is offline/);
+  await home.disconnect(); assert.equal(db.docs.size, 0);
+  await assert.rejects(home.snapshot(), /Connect your Honeywell thermostat/);
+});

@@ -58,6 +58,21 @@ test('around the house: bins, baths, birthdays, weather', () => {
   assert.equal(ask('What’s the weather today?'), 'Today in Richmond: sun & clouds, high 64°, low 44°, 10% chance of rain.');
 });
 
+test('the thermostat: inside temperature, is the heat on, offline, and not connected', async () => {
+  const { sampleThermostats } = await import('../thermostat-view.js');
+  const thermostat = sampleThermostats(Date.parse('2026-11-20T15:00:00Z'));
+  const say = q => answerQuestion(q, { now, forecast, thermostat })?.answer;
+  assert.equal(say('How warm is it inside?'), 'Downstairs: 69° inside, 42% humidity. Heating to 70°, following the schedule. Upstairs: 68° inside, 45% humidity. Idle, set to 68°, holding until 10:00 PM, then back to the schedule.');
+  assert.match(say('Is the heat on?'), /^Downstairs: .*Heating to 70°/);
+  assert.match(say('What’s the thermostat at?'), /^Downstairs/);
+  assert.match(say('Is the AC running?'), /^Downstairs/);
+  assert.equal(answerQuestion('what is the temperature upstairs?', { now, thermostat }).view, 'devices');
+  assert.doesNotMatch(say('Will it be cold tomorrow?') || '', /inside/, 'the weather is still the weather');
+  const offline = { connected:true, thermostats:[{ ...thermostat.thermostats[0], online:false }] };
+  assert.equal(answerQuestion('is the heat on?', { now, thermostat:offline }).answer, 'Downstairs is offline. Check its Wi-Fi.');
+  assert.deepEqual(answerQuestion('what’s the thermostat set to?', { now, thermostat:{ connected:false, thermostats:[] } }), { answer:'Connect your Honeywell thermostat first, in Settings → Honeywell thermostat.', view:'settings' });
+});
+
 test('questions it can’t answer return null (the box falls back to adding a plan)', () => {
   assert.equal(answerQuestion('How tall is the Eiffel Tower?', { now }), null);
   assert.equal(answerQuestion('', { now }), null);

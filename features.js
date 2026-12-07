@@ -14,6 +14,7 @@ import { initHealth, memoryHealthStore } from './health-view.js';
 import { initDevices } from './devices.js';
 import { initLitter } from './litter.js';
 import { initFeeders } from './feeders.js';
+import { initThermostat } from './thermostat.js';
 import { initMeals } from './meals.js';
 import { initBathDays, memoryBathStore } from './bath-settings.js';
 import { initTrashDays, memoryTrashStore } from './trash-settings.js';
@@ -56,6 +57,7 @@ export function featureParts({ app = null, db = null, demo = false, startUpgrade
     ['Devices', () => initDevices(app, demo ? { demo:true } : undefined)],
     ['Litter-Robot', () => initLitter(app, demo ? { demo:true } : undefined)],
     ['Feeders', () => initFeeders(app, demo ? { demo:true } : undefined)],
+    ['Thermostat', () => initThermostat(app, demo ? { demo:true } : undefined)],
     ['Meals', () => initMeals(app, demo ? { demo:true, store:demoMealStore() } : { store:firestoreStore(db, 'householdMeals') })],
     ['Birthdays', () => initBirthdays(app, { ...(demo ? { demo:true } : {}), onChange:calendarChanged })],
     ['Bath days', () => initBathDays({ store:demo ? memoryBathStore() : settingsStore(db), onChange:bathChanged })],

@@ -101,6 +101,8 @@ service cloud.firestore {
     match /flights/{id} { allow read: if member(); allow write: if false; }
     // The household's FlightAware key (encrypted), settings and lookup count: server-only.
     match /privateFlightSettings/{doc} { allow read, write: if false; }
+    // Honeywell TCC sign-in, session and last reading (functions/thermostat.js): server only.
+    match /privateThermostat/{doc} { allow read, write: if false; }
     // Whether Huckleberry, Publix and the morning email are working: written by the server only.
     match /serviceHealth/{name} { allow read: if member(); allow write: if false; }
     // Siri Shortcut keys (stored as SHA-256 hashes) are server-only.

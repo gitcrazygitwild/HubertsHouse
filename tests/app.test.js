@@ -87,6 +87,7 @@ async function fixture(options = {}) {
   await module('sky.js',['skyState','skyArt']);
   await module('flight-model.js',[]);
   await module('flight-spot.js',[]);
+  await module('thermostat-view.js',['degrees','clock12','stepFor','MODE_LABEL','doingText','holdText','thermostatSentence','thermostatAlert','thermostatHTML','thermostatSettingsHTML','sampleThermostats'],'const esc=escapeHTML;');
   await module('ask.js',['answerQuestion','isQuestion','daysAsked','SAMPLE_QUESTIONS']);
   await module('upgrades.js',['initUpgrades'],'const esc=escapeHTML;');
   await module('newsletter-settings.js',['initNewsletterSettings','lastTestNote'],'const esc=escapeHTML;');
@@ -101,6 +102,7 @@ async function fixture(options = {}) {
   await module('litter.js',['initLitter']);
   await module('feeders-view.js',['feederAlerts','feedersHTML','FEEDER_STEPS','feederSettingsHTML','sampleFeeders'],'const esc=escapeHTML;');
   await module('feeders.js',['initFeeders']);
+  await module('thermostat.js',['initThermostat']);
   await module('meal-recipes.js',['RECIPES']);
   await module('meal-ideas.js',['IDEAS','STAPLES','norm','dealFor','onList','annotate','suggestMeals','weekPlan','groceryItemsFor','parseIngredients','validateMeal','dinnerBogos','recipeFor','parseSteps']);
   await module('meals-view.js',['planHTML','ideasHTML','bogosHTML','storesHTML','favoritesHTML','recipeHTML'],'const esc=escapeHTML;');
@@ -531,6 +533,43 @@ test('Devices page: app tiles, Hue rooms and Sonos speakers work in the preview'
   assert.match(doc.getElementById('litterSettingsPanel').textContent,/Connected/);
   assert.equal(doc.querySelectorAll('#feederPanel .feeder').length,2); assert.match(doc.getElementById('feederPanel').textContent,/Food is running low/);
   assert.match(doc.getElementById('nowNext').textContent,/Mia’s Dinerfood low/);
+  assert.deepEqual(errors,[]);
+});
+test('Thermostat in the preview: the reading, −/＋ that waits for the taps to stop, mode, fan, hold, Settings and Ask the house', async t => {
+  const {dom,w,doc,errors}=await fixture(); t.after(() => dom.window.close());
+  doc.querySelector('[data-view="devices"]').click(); await settle();
+  const panel=doc.getElementById('thermostatPanel'), card=id => panel.querySelector(`[data-tstat="${id}"]`);
+  assert.equal(panel.querySelectorAll('.tstat').length,2);
+  assert.equal(doc.querySelector('#view-devices .devices-card').nextElementSibling.classList.contains('thermostat-card'),true,'right after the app tiles');
+  assert.match(card('1001').textContent,/Downstairs.*42% humidity.*Heating to 70°.*69°inside.*Heat to−70°＋.*Following the schedule/s);
+  assert.match(card('1002').textContent,/Holding until 10:00 PM, then back to the schedule/);
+  assert.equal(card('1001').querySelector('[data-tstat-mode="heat"]').getAttribute('aria-pressed'),'true');
+  assert.equal(card('1001').querySelector('[data-tstat-mode="emheat"]'),null,'emergency heat stays out of the way');
+  // Three taps show at once; one change goes when they stop.
+  for (let i=0;i<3;i++) card('1001').querySelector('[data-tstat-step="heat"][data-dir="1"]').click();
+  assert.match(card('1001').querySelector('.tstat-heat strong').textContent,/73°/); assert.match(card('1001').querySelector('.tstat-doing').textContent,/Saving…/);
+  await new Promise(r => setTimeout(r,1300)); await settle();
+  assert.match(card('1001').textContent,/Holding until 5:00 PM/); assert.match(doc.getElementById('notice').textContent,/^Downstairs: heat set to 73° until 5:00 PM\. \(preview\)$/);
+  card('1001').querySelector('[data-tstat-hold="schedule"]').click();
+  assert.match(card('1001').textContent,/Following the schedule/);
+  card('1002').querySelector('[data-tstat-mode="auto"]').click();
+  assert.equal(card('1002').querySelectorAll('.tstat-set').length,2,'auto shows heat and cool');
+  card('1002').querySelector('[data-tstat-mode="off"]').click();
+  assert.match(card('1002').textContent,/System off.*The heating and cooling are off/s);
+  card('1002').querySelector('[data-tstat-fan="on"]').click();
+  assert.equal(card('1002').querySelector('[data-tstat-fan="on"]').getAttribute('aria-pressed'),'true');
+  assert.match(doc.getElementById('thermostatSettingsPanel').textContent,/Connected.*Devices page/s);
+  assert.ok(doc.querySelector('#settingsDevices #thermostatSettings'),'Settings → Pets & devices');
+  // Ask the house reads what the card shows.
+  const input=doc.getElementById('quickAddInput'), form=doc.getElementById('quickAddForm');
+  input.value='How warm is it inside?'; input.dispatchEvent(new w.Event('input'));
+  form.dispatchEvent(new w.Event('submit',{bubbles:true,cancelable:true})); await settle();
+  assert.match(doc.querySelector('#askAnswer .ask-a').textContent,/^Downstairs: 69° inside, 42% humidity\. Heating to 73°, following the schedule\. Upstairs: 68° inside/);
+  assert.ok(doc.querySelector('#askAnswer [data-ask-view="devices"]'),'with a way to Devices');
+  // The not-connected card opens Settings at the right card.
+  assert.match(w.thermostatHTML({ connected:false }),/data-open-setting="thermostatSettings"/);
+  assert.match(w.thermostatHTML({ connected:true, thermostats:[] }),/Honeywell Home app/);
+  assert.match(w.thermostatSettingsHTML({ connected:true, needsReconnect:true }),/signed this house out.*thermostatForm/s);
   assert.deepEqual(errors,[]);
 });
 test('birthdays from Contacts show on Today and in Settings, and the calendar switch hides them', async t => {
@@ -1013,14 +1052,14 @@ test('Settings search narrows the cards, and ⌘K or a link opens Settings at on
   type('flights'); assert.deepEqual(shown(),['flightSettings','remindersSettings']); assert.equal(count.textContent,'2 matches');
   type('kayak'); assert.deepEqual(shown(),[]); assert.equal(empty.hidden,false); assert.match(empty.textContent,/No settings match “kayak”/);
   input.dispatchEvent(new w.KeyboardEvent('keydown',{key:'Escape',bubbles:true}));
-  assert.equal(input.value,''); assert.equal(shown().length,18); assert.equal(empty.hidden,true); assert.equal(count.textContent,'');
+  assert.equal(input.value,''); assert.equal(shown().length,19); assert.equal(empty.hidden,true); assert.equal(count.textContent,'');
   // ⌘K finds a setting from any page and opens Settings at that card.
   doc.querySelector('[data-view="today"]').click(); type('white');
   doc.dispatchEvent(new w.KeyboardEvent('keydown',{key:'k',ctrlKey:true,bubbles:true}));
   const palette=doc.getElementById('paletteInput'); palette.value='white noise'; palette.dispatchEvent(new w.Event('input'));
   const pick=[...doc.querySelectorAll('#paletteList [data-index]')].find(li => /Sleep sound on the Sonos/.test(li.textContent)); assert.ok(pick,'the Hush card is offered');
   pick.click(); await settle(); await new Promise(r => w.requestAnimationFrame(r));
-  assert.equal(w.location.hash,'#settings'); assert.equal(input.value,'','opening a card clears the search'); assert.equal(shown().length,18);
+  assert.equal(w.location.hash,'#settings'); assert.equal(input.value,'','opening a card clears the search'); assert.equal(shown().length,19);
   assert.ok(doc.getElementById('sleepSoundSettings').classList.contains('is-found'));
   // Any data-open-setting link does the same.
   doc.querySelector('[data-view="today"]').click();

@@ -101,5 +101,7 @@ await expect('members cannot add a flight directly', 403, await req('PATCH', 'fl
 await expect('members cannot delete a flight directly', 403, await req('DELETE', 'flights/aa1234-2026-12-20', null, token('m1')));
 await expect('the FlightAware key is closed', 403, await req('GET', 'privateFlightSettings/home', null, token('m1')));
 await expect('members cannot write the FlightAware key', 403, await req('PATCH', 'privateFlightSettings/home', fields({ cap:5000 }), token('m1')));
+await expect('the thermostat sign-in is closed', 403, await req('GET', 'privateThermostat/home', null, token('m1')));
+await expect('members cannot write the thermostat sign-in', 403, await req('PATCH', 'privateThermostat/home', fields({ needsReconnect:false }), token('m1')));
 console.log(results.join('\n'));
 process.exit(results.some(r => r.startsWith('FAIL')) ? 1 : 0);
