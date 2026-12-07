@@ -1,11 +1,13 @@
 // Honeywell thermostat on the Devices page and its Settings connection (functions/thermostat.js).
 // Temperature taps show at once and are sent when the tapping stops; mode, fan and hold go
-// straight away. Tells Ask the house and Now & Next what it last read (hh:thermostat).
+// straight away. Each card's Schedule window edits our own day/night schedule (the server
+// applies it). Tells Ask the house and Now & Next what it last read (hh:thermostat).
 import { getFunctions, httpsCallable } from 'https://www.gstatic.com/firebasejs/12.9.0/firebase-functions.js';
 import { config } from './config.js';
 import { showNotice, showView } from './household.js';
 import { renderHTML } from './dom.js';
-import { thermostatHTML, thermostatSettingsHTML, sampleThermostats, stepFor, degrees, clock12, MODE_LABEL } from './thermostat-view.js';
+import { thermostatHTML, thermostatSettingsHTML, sampleThermostats, sampleSchedule, stepFor, degrees, clock12, MODE_LABEL, planRowsHTML, planRowHTML, readPlanRows, planNextText, planWhen } from './thermostat-view.js';
+import { checkPlan, currentPeriod, nextPeriod, periodChange, MAX_PERIODS } from './thermostat-schedule.js';
 
 const $ = id => document.getElementById(id);
 const failure = e => e?.code === 'functions/not-found' ? 'The thermostat service is still deploying. Try again in a few minutes.' : e?.message || 'TCC could not be reached.';
@@ -20,41 +22,46 @@ function demoChange(t, change) {
   if (change.fan && next.fan) next.fan = { ...next.fan, mode:change.fan };
   return next;
 }
-const doneText = (t, change) => change.mode ? `${t.name}: ${MODE_LABEL[change.mode].toLowerCase()} mode.`
+// "until 5:00 PM" (the thermostat's own hold) or "until 10:00 PM" (the next time on our schedule).
+const untilText = (t, plan) => t.hold === 'temporary' && t.holdUntil ? ` until ${clock12(t.holdUntil)}`
+  : plan?.on && nextPeriod(plan.periods) ? ` until ${planWhen(nextPeriod(plan.periods)).replace(/^at /, '')}` : '';
+const doneText = (t, change, plan) => change.mode ? `${t.name}: ${MODE_LABEL[change.mode].toLowerCase()} mode.`
   : change.fan ? `${t.name}: fan ${change.fan === 'on' ? 'on' : `set to ${change.fan}`}.`
   : change.hold === 'schedule' ? `${t.name} is back on its schedule.`
   : change.hold === 'permanent' ? `${t.name} will keep this temperature until you change it.`
-  : `${t.name}: ${change.heat !== undefined ? 'heat' : 'cool'} set to ${degrees(change.heat ?? change.cool, t.unit)}${t.hold === 'temporary' && t.holdUntil ? ` until ${clock12(t.holdUntil)}` : ''}.`;
+  : `${t.name}: ${change.heat !== undefined ? 'heat' : 'cool'} set to ${degrees(change.heat ?? change.cool, t.unit)}${untilText(t, plan)}.`;
+const planNotice = (t, plan, was) => { const next = planNextText(t, plan); return plan.on ? `${t.name}: schedule saved.${next ? ` Next: ${next}.` : ''}` : was?.on ? `${t.name} is back on its own program.` : `${t.name}: schedule saved. It’s off for now.`; };
 
 export function initThermostat(app, { demo = false } = {}) {
   const panel = $('thermostatPanel'), settings = $('thermostatSettingsPanel'), view = $('view-devices');
   if (!panel && !settings) return;
   const call = demo || !app ? null : httpsCallable(getFunctions(app, config.functionsRegion), 'thermostat', { timeout:90000 });
   let state = demo ? sampleThermostats() : { loading:true }, status = demo ? { connected:true, connectedAt:'2026-11-01T12:00:00Z' } : null;
-  let last = 0, timer = null, busy = null, connecting = false;
+  let last = 0, timer = null, busy = null, connecting = false, schedule = demo ? sampleSchedule() : {}, editing = null, saving = false;
   const pending = {}, waits = {};
   const find = id => state.thermostats?.find(t => t.id === id);
   const draw = () => {
-    if (panel) renderHTML(panel, thermostatHTML(state, { pending, busy }));
+    if (panel) renderHTML(panel, thermostatHTML(state, { pending, busy, schedule }));
     if (settings) renderHTML(settings, thermostatSettingsHTML(status, { demo }));
-    window.dispatchEvent(new CustomEvent('hh:thermostat', { detail:state?.loading ? null : { connected:!!state?.connected, thermostats:state?.thermostats || [], checkedAt:state?.checkedAt || null } }));
+    const thermostats = (state?.thermostats || []).map(t => { const next = planNextText(t, schedule[t.id]); return next ? { ...t, next } : t; });
+    window.dispatchEvent(new CustomEvent('hh:thermostat', { detail:state?.loading ? null : { connected:!!state?.connected, thermostats, checkedAt:state?.checkedAt || null } }));
   };
   async function refresh(force = false) {
     if (!call || (!force && Date.now() - last < 60000)) return; last = Date.now();
     try {
-      status = (await call({ action:'status' })).data;
+      status = (await call({ action:'status' })).data; schedule = status.schedule || {};
       state = status.connected && !status.needsReconnect ? (await call({ action:'snapshot', force })).data : { connected:false };
     } catch (e) { state = { connected:true, error:failure(e) }; if (e?.code === 'functions/unauthenticated') status = { connected:true, needsReconnect:true }; }
     draw();
   }
   async function send(id, change) {
     const t = find(id); if (!t || busy) return false;
-    if (demo) { const next = demoChange(t, change); state = { ...state, thermostats:state.thermostats.map(x => x.id === id ? next : x) }; showNotice(`${doneText(next, change)} (preview)`); draw(); return true; }
+    if (demo) { const next = demoChange(t, change); state = { ...state, thermostats:state.thermostats.map(x => x.id === id ? next : x) }; showNotice(`${doneText(next, change, schedule[id])} (preview)`); draw(); return true; }
     busy = id; draw();
     try {
       const { thermostat } = (await call({ action:'change', deviceId:id, change })).data;
       state = { ...state, thermostats:state.thermostats.map(x => x.id === id ? thermostat : x) };
-      showNotice(doneText(thermostat, change)); return true;
+      showNotice(doneText(thermostat, change, schedule[id])); return true;
     } catch (e) { showNotice(failure(e)); return false; }
     finally { busy = null; draw(); }
   }
@@ -77,10 +84,57 @@ export function initThermostat(app, { demo = false } = {}) {
     const button = event.target.closest('button'); if (!button || button.disabled) return;
     if (button.hasAttribute('data-tstat-refresh')) { if (!call) return draw(); state = { loading:true }; draw(); refresh(true); return; }
     const id = button.closest('[data-tstat]')?.dataset.tstat, t = id && find(id); if (!t) return;
-    if (button.dataset.tstatStep) step(id, button.dataset.tstatStep, Number(button.dataset.dir) || 0);
+    if (button.hasAttribute('data-tstat-plan')) openPlan(id);
+    else if (button.dataset.tstatStep) step(id, button.dataset.tstatStep, Number(button.dataset.dir) || 0);
     else if (button.dataset.tstatMode && button.dataset.tstatMode !== t.mode) send(id, { mode:button.dataset.tstatMode });
     else if (button.dataset.tstatFan && button.dataset.tstatFan !== t.fan?.mode) send(id, { fan:button.dataset.tstatFan });
     else if (button.dataset.tstatHold) send(id, { hold:button.dataset.tstatHold });
+  });
+  // ---------- The Schedule window ----------
+  const dialog = $('tstatPlanDialog'), rows = $('tstatPlanRows'), planOn = $('tstatPlanOn'), planError = $('tstatPlanError'), planSave = $('tstatPlanSave');
+  const closePlan = () => { editing = null; dialog?.close(); };
+  function openPlan(id) {
+    const t = find(id); if (!t || !dialog) return;
+    editing = id; const plan = schedule[id];
+    $('tstatPlanTitle').textContent = t.name;
+    planOn.checked = plan ? plan.on : true; // "Set a schedule" means they want one
+    rows.innerHTML = planRowsHTML(t, plan); planError.textContent = '';
+    if (!dialog.open) dialog.showModal();
+  }
+  dialog?.addEventListener('click', event => {
+    const button = event.target.closest('button'); if (!button) return;
+    const t = find(editing);
+    if (button.hasAttribute('data-tstat-plan-close')) closePlan();
+    else if (button.hasAttribute('data-tstat-plan-remove')) { button.closest('[data-plan-row]')?.remove(); planError.textContent = ''; }
+    else if (button.hasAttribute('data-tstat-plan-add') && t) {
+      const list = readPlanRows(rows);
+      if (list.length >= MAX_PERIODS) { planError.textContent = `Up to ${MAX_PERIODS} times a day.`; return; }
+      const from = list.at(-1) || {};
+      rows.insertAdjacentHTML('beforeend', planRowHTML(t, { days:from.days || 'all', heat:from.heat, cool:from.cool }));
+      rows.querySelector('[data-plan-row]:last-child [name="at"]')?.focus();
+    }
+  });
+  $('tstatPlanForm')?.addEventListener('submit', async event => {
+    event.preventDefault();
+    const t = find(editing); if (!t || saving) return;
+    const { plan, error } = checkPlan({ on:planOn.checked, periods:readPlanRows(rows) }, t);
+    if (error) { planError.textContent = error; return; }
+    const was = schedule[t.id];
+    if (demo) { // the preview does what the server would: the time in force now, held
+      let next = t;
+      if (plan.on) { const change = periodChange(currentPeriod(plan.periods)?.period, t.mode); if (change) next = { ...demoChange(t, change), hold:'permanent', holdUntil:null }; }
+      else if (was?.on && t.scheduled && t.mode !== 'off') next = demoChange(t, { hold:'schedule' });
+      schedule = { ...schedule, [t.id]:{ ...plan, problem:null } }; state = { ...state, thermostats:state.thermostats.map(x => x.id === t.id ? next : x) };
+      closePlan(); draw(); showNotice(`${planNotice(next, plan, was)} (preview)`); return;
+    }
+    saving = true; planSave.disabled = true; planSave.textContent = 'Saving…';
+    try {
+      const result = (await call({ action:'saveSchedule', deviceId:t.id, schedule:plan })).data, now = result.thermostat || t;
+      schedule = { ...schedule, [t.id]:result.schedule };
+      state = { ...state, thermostats:state.thermostats.map(x => x.id === t.id ? now : x) };
+      closePlan(); draw(); showNotice(result.note || planNotice(now, plan, was));
+    } catch (e) { planError.textContent = failure(e); }
+    finally { saving = false; planSave.disabled = false; planSave.textContent = 'Save'; }
   });
   settings?.addEventListener('click', async event => {
     const button = event.target.closest('button'); if (!button) return;

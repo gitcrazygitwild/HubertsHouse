@@ -44,9 +44,9 @@ function tcc({ password = 'right', offline = false } = {}) {
     if (pathname === '/portal/Device/SubmitControlScreenChanges') { reading = applySettings(reading, JSON.parse(init.body)); return reply(200, { json:{ success:1 } }); }
     return reply(404, { html:'nope' });
   };
-  return { fetch, calls, logins:() => logins, endSession:() => { session = 'gone'; }, setPassword:p => { password = p; } };
+  return { fetch, calls, logins:() => logins, endSession:() => { session = 'gone'; }, setPassword:p => { password = p; }, setLive:live => { reading = { ...reading, deviceLive:live }; } };
 }
-const service = (fake, { db = fakeDb(), now = () => NOW, log = () => {} } = {}) => ({ db, home:createThermostat({ db, key:() => KEY, encrypt:encryptCredential, decrypt:decryptCredential, client:createTccClient({ fetch:fake.fetch }), now, log }) });
+const service = (fake, { db = fakeDb(), now = () => NOW, log = () => {} } = {}) => ({ db, home:createThermostat({ db, key:() => KEY, encrypt:encryptCredential, decrypt:decryptCredential, client:createTccClient({ fetch:fake.fetch }), now, log, timeZone:'America/New_York' }) });
 
 test('a TCC reading becomes a simple thermostat; what TCC doesn’t have stays hidden', () => {
   assert.deepEqual(readThermostat(LOCATION.Devices[0], SESSION(), LOCATION), {
@@ -106,7 +106,7 @@ test('connecting signs in like the TCC website, keeps the sign-in encrypted, and
   assert.ok(!raw.includes('right') && !raw.toLowerCase().includes('someone@example.com'), 'no plain email or password in the document');
   assert.deepEqual(decryptCredential(stored.credential, KEY, 'tcc:household').jar['.ASPXAUTH_TRUEHOME'], 'S1');
   assert.ok(fields[0].includes('DispTemperature') && !JSON.stringify(fields).includes('72'), 'only field names are logged');
-  assert.deepEqual(await home.status(), { connected:true, needsReconnect:false, connectedAt:new Date(NOW).toISOString() });
+  assert.deepEqual(await home.status(), { connected:true, needsReconnect:false, connectedAt:new Date(NOW).toISOString(), schedule:{} });
 
   const wrong = service(tcc({ password:'other' }));
   await assert.rejects(wrong.home.connect('uid-1', { email:'a@b.co', password:'right' }), error => error.code === 'permission-denied' && /didn’t accept/.test(error.message));
@@ -129,7 +129,7 @@ test('readings are cached for two minutes; an ended session signs in again once,
   assert.equal(fake.logins(), 2, 'no sign-in within three minutes of the last');
   t += 5 * 60000; fake.setPassword('changed');
   await assert.rejects(home.snapshot({ force:true }), error => error.code === 'unauthenticated' && /Connect it again/.test(error.message));
-  assert.deepEqual(await home.status(), { connected:true, needsReconnect:true, connectedAt:new Date(NOW).toISOString() }, 'a changed password asks for reconnecting');
+  assert.deepEqual(await home.status(), { connected:true, needsReconnect:true, connectedAt:new Date(NOW).toISOString(), schedule:{} }, 'a changed password asks for reconnecting');
   const tries = fake.logins(), asks = fake.calls.length; t += 10 * 60000;
   await assert.rejects(home.snapshot(), /Connect it again/);
   assert.equal(fake.logins(), tries, 'once it needs reconnecting, the old password is never tried again');
@@ -157,4 +157,74 @@ test('a change checks the latest reading, sends every field TCC expects, and upd
   await assert.rejects(off.home.change('123456', { heat:68 }), /Hallway is offline/);
   await home.disconnect(); assert.equal(db.docs.size, 0);
   await assert.rejects(home.snapshot(), /Connect your Honeywell thermostat/);
+});
+
+test('our schedule: saved and applied now as a hold, each time sent once, a manual change lasts until the next time', async () => {
+  const fake = tcc(); let t = NOW; const { db, home } = service(fake, { now:() => t }); // Monday 10:00 AM in Richmond
+  await home.connect('uid-1', { email:'a@b.co', password:'right' });
+  const submits = () => fake.calls.filter(c => c.path === '/portal/Device/SubmitControlScreenChanges').map(c => JSON.parse(c.body));
+  const periods = [{ at:'22:00', days:'all', heat:66, cool:72 }, { at:'07:00', days:'all', heat:70.4, cool:76 }];
+  await assert.rejects(home.saveSchedule('uid-1', '123456', { on:true, periods:[{ at:'07:00', days:'all', heat:70, cool:71 }] }), error => error.code === 'invalid-argument' && /at least 3° above/.test(error.message));
+  await assert.rejects(home.saveSchedule('uid-1', '999', { on:true, periods }), error => error.code === 'not-found');
+  assert.equal(submits().length, 0, 'nothing sent for a bad schedule');
+  const saved = await home.saveSchedule('uid-1', '123456', { on:true, periods });
+  assert.deepEqual(saved.schedule.periods.map(p => [p.at, p.heat]), [['07:00', 70], ['22:00', 66]], 'in order, whole degrees');
+  assert.deepEqual([saved.thermostat.heat, saved.thermostat.hold, saved.note], [70, 'permanent', null], 'the daytime temperature now, held so the thermostat’s own program can’t undo it');
+  assert.deepEqual(submits().map(s => [s.HeatSetpoint, s.StatusHeat, s.StatusCool]), [[70, 2, 2]]);
+  assert.deepEqual((await home.status()).schedule, { 123456:{ on:true, periods:saved.schedule.periods, problem:null } });
+
+  const asks = fake.calls.length;
+  t += 5 * 60000; assert.deepEqual(await home.watch(), { applied:0, failed:0 });
+  assert.equal(fake.calls.length, asks, 'nothing goes to TCC until a time comes round');
+  await home.change('123456', { heat:72 });
+  t = Date.parse('2026-12-07T23:00:00Z'); await home.watch();
+  assert.equal(submits().at(-1).HeatSetpoint, 72, 'a change by hand stays until the next time');
+  t = Date.parse('2026-12-08T03:05:00Z'); // 10:05 PM
+  assert.deepEqual(await home.watch(), { applied:1, failed:0 });
+  assert.deepEqual([submits().at(-1).HeatSetpoint, submits().at(-1).StatusHeat], [66, 2]);
+  assert.equal(db.docs.get('privateThermostat/home').cache.thermostats[0].heat, 66);
+  t += 5 * 60000; const before = submits().length; await home.watch();
+  assert.equal(submits().length, before, 'each time is sent once');
+
+  // Off: the schedule waits. Cooling: it sets the cooling temperature.
+  await home.change('123456', { mode:'off' });
+  const waiting = await home.saveSchedule('uid-1', '123456', { on:true, periods:[{ at:'22:00', days:'all', heat:65, cool:72 }, { at:'07:00', days:'all', heat:70, cool:76 }] });
+  assert.match(waiting.note, /system is off, so the schedule waits/); assert.equal(submits().at(-1).SystemSwitch, 2, 'nothing new sent');
+  await home.change('123456', { mode:'cool' });
+  t = Date.parse('2026-12-08T12:00:00Z'); // Tuesday 7:00 AM
+  await home.watch();
+  assert.deepEqual([submits().at(-1).CoolSetpoint, submits().at(-1).HeatSetpoint, submits().at(-1).StatusCool], [76, 66, 2]);
+
+  // Turned off: back to the thermostat's own program.
+  const stopped = await home.saveSchedule('uid-1', '123456', { on:false, periods:waiting.schedule.periods });
+  assert.deepEqual([submits().at(-1).StatusHeat, submits().at(-1).StatusCool, stopped.thermostat.hold], [0, 0, 'schedule']);
+  const quiet = fake.calls.length; t = Date.parse('2026-12-09T03:00:00Z'); await home.watch();
+  assert.equal(fake.calls.length, quiet, 'a schedule that’s off sends nothing');
+  assert.equal((await home.status()).schedule[123456].on, false);
+});
+
+test('our schedule when TCC can’t take it: an offline thermostat gets a few spaced-out tries; a changed password stops everything until reconnecting', async () => {
+  const fake = tcc(); let t = NOW; const { home } = service(fake, { now:() => t });
+  await home.connect('uid-1', { email:'a@b.co', password:'right' });
+  await home.saveSchedule('uid-1', '123456', { on:true, periods:[{ at:'07:00', days:'all', heat:70, cool:76 }, { at:'22:00', days:'all', heat:66, cool:72 }] });
+  const readings = () => fake.calls.filter(c => c.path.startsWith('/portal/Device/CheckDataSession')).length;
+  fake.setLive(false); t = Date.parse('2026-12-08T03:00:00Z');
+  assert.deepEqual(await home.watch(), { applied:0, failed:1 });
+  assert.match((await home.status()).schedule[123456].problem, /Hallway is offline/);
+  const first = readings(); t += 5 * 60000; await home.watch();
+  assert.equal(readings(), first, 'not again within 10 minutes');
+  for (let i = 0; i < 6; i++) { t += 11 * 60000; await home.watch(); }
+  assert.equal(readings(), first + 3, 'four tries in all, then it waits for the next time');
+  fake.setLive(true); t = Date.parse('2026-12-08T12:00:00Z');
+  assert.deepEqual(await home.watch(), { applied:1, failed:0 }, 'the next time goes through');
+  assert.equal((await home.status()).schedule[123456].problem, null);
+
+  fake.endSession(); fake.setPassword('changed'); t = Date.parse('2026-12-09T03:00:00Z');
+  assert.deepEqual(await home.watch(), { applied:0, failed:1 });
+  assert.equal((await home.status()).needsReconnect, true);
+  const logins = fake.logins(), asks = fake.calls.length; t += 60 * 60000;
+  assert.deepEqual(await home.watch(), { applied:0, waiting:true });
+  assert.deepEqual([fake.logins(), fake.calls.length], [logins, asks], 'no more sign-ins with the old password');
+  await home.connect('uid-1', { email:'a@b.co', password:'changed' });
+  assert.deepEqual(await home.watch(), { applied:1, failed:0 }, 'reconnected: the current time is sent again');
 });

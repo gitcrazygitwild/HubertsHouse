@@ -10,10 +10,14 @@
 // kept encrypted (with the session cookies) in the server-only privateThermostat/home to sign
 // in again. Sign-ins are kept rare: at most one per request, none within 3 minutes of the
 // last, and a rejected one marks the connection for reconnecting instead of trying again.
+// The household's own schedule (thermostat-schedule.js) lives in privateThermostat/schedule;
+// watch() applies each time once, as a hold, so the thermostat's own program doesn't undo it.
+import { checkPlan, currentPeriod, periodKey, periodChange } from './shared/thermostat-schedule.js';
 export class ThermostatError extends Error { constructor(code, message) { super(message); this.code = code; } }
 const fail = (code, message) => { throw new ThermostatError(code, message); };
 const BASE = 'https://mytotalconnectcomfort.com', AUTH = '.ASPXAUTH_TRUEHOME';
 const CACHE_MS = 2 * 60000, RELOGIN_GAP = 3 * 60000, MAX_THERMOSTATS = 4;
+const RETRY_GAP = 10 * 60000, MAX_TRIES = 4; // a scheduled change that fails: a few more tries, spaced out
 // Index = the number TCC uses.
 export const SYSTEM_MODES = ['emheat', 'heat', 'off', 'cool', 'auto', 'auto'];
 export const HOLDS = ['schedule', 'temporary', 'permanent'];
@@ -159,8 +163,8 @@ export function applySettings(session = {}, settings = {}) {
 }
 
 // ---------- The household's connection ----------
-export function createThermostat({ db, key, encrypt, decrypt, client = createTccClient(), now = Date.now, log = () => {} }) {
-  const ref = db.doc('privateThermostat/home'), owner = 'tcc:household';
+export function createThermostat({ db, key, encrypt, decrypt, client = createTccClient(), now = Date.now, log = () => {}, timeZone = 'America/New_York' }) {
+  const ref = db.doc('privateThermostat/home'), plansRef = db.doc('privateThermostat/schedule'), owner = 'tcc:household';
   const iso = t => new Date(t).toISOString();
   async function load() {
     const snap = await ref.get(), record = snap.exists ? snap.data() : null;
@@ -208,10 +212,51 @@ export function createThermostat({ db, key, encrypt, decrypt, client = createTcc
     if (read.length) log('TCC fields', { fields:[...new Set(read.flatMap(item => item.fields))].sort().slice(0, 120) });
     return { thermostats:read.map(item => item.thermostat), checkedAt:iso(now()) };
   }
+  const deviceIdOf = deviceId => { const id = text(deviceId, 24); if (!/^[\w-]{1,24}$/.test(id)) fail('invalid-argument', 'Choose a thermostat.'); return id; };
+  // One change to one thermostat, decided from its latest reading (decide returns null to leave it).
+  async function changeWith(id, decide) {
+    const snap = await ref.get(), known = snap.exists ? snap.data()?.cache?.thermostats?.find(t => t.id === id) : null;
+    return withSession(async jar => {
+      // The list from the last reading saves a request; otherwise ask TCC.
+      const match = known ? { device:{ DeviceID:/^\d+$/.test(id) ? Number(id) : id, Name:known.name }, location:{ Name:known.place } }
+        : (await devices(jar)).find(item => String(item.device.DeviceID) === id);
+      if (!match) fail('not-found', 'That thermostat is no longer on the TCC account. Refresh the page.');
+      const session = await client.reading(jar, match.device.DeviceID);
+      if (session?.deviceLive === false || session?.communicationLost === true) fail('failed-precondition', `${text(match.device.Name || 'The thermostat')} is offline. Check its Wi-Fi.`);
+      const change = decide(readThermostat(match.device, session, match.location));
+      if (!change) return { ok:true, skipped:true, thermostat:readThermostat(match.device, session, match.location) };
+      const settings = planChange(session, change);
+      await client.submit(jar, { ...settings, DeviceID:match.device.DeviceID });
+      const thermostat = readThermostat(match.device, applySettings(session, settings), match.location);
+      const saved = (await ref.get()).data()?.cache;
+      const cache = saved?.thermostats ? { ...saved, thermostats:saved.thermostats.map(t => t.id === thermostat.id ? thermostat : t) } : null;
+      await ref.set({ cache }, { merge:true });
+      return { ok:true, thermostat };
+    });
+  }
+  const loadPlans = async () => { const snap = await plansRef.get(); return snap.exists ? snap.data() || {} : {}; };
+  // A schedule time, as a hold until the next one (watch() sends that), so the thermostat's
+  // own program can't undo it. Off: it waits. Records how it went, by occurrence (periodKey).
+  async function applyPlan(id, plan, last) {
+    const current = currentPeriod(plan.periods, now(), timeZone), key = periodKey(current);
+    if (!current) return null;
+    try {
+      const result = await changeWith(id, t => { const change = periodChange(current.period, t.mode); if (change && t.scheduled) change.hold = 'permanent'; return change; });
+      return { record:{ key, at:iso(now()), ok:true, ...(result.skipped ? { skipped:'off' } : {}) }, thermostat:result.thermostat };
+    } catch (error) {
+      const tries = (last?.key === key ? last.tries || 1 : 0) + 1, final = error.code === 'invalid-argument' || error.code === 'not-found' || tries >= MAX_TRIES;
+      return { record:{ key, at:iso(now()), ok:false, tries, ...(final ? { gaveUp:true } : {}), problem:text(error.message, 140) }, error };
+    }
+  }
   return {
     async status() {
       const snap = await ref.get(), record = snap.exists ? snap.data() : null;
-      return { connected:!!record?.credential, needsReconnect:record?.needsReconnect === true, connectedAt:record?.connectedAt || null };
+      const plans = await loadPlans(), schedule = {};
+      for (const [id, plan] of Object.entries(plans.thermostats || {})) if (plan?.periods) {
+        const last = plans.applied?.[id];
+        schedule[id] = { on:plan.on === true, periods:plan.periods, problem:plan.on && last && !last.ok ? last.problem || 'The last scheduled change didn’t go through.' : null };
+      }
+      return { connected:!!record?.credential, needsReconnect:record?.needsReconnect === true, connectedAt:record?.connectedAt || null, schedule };
     },
     async connect(uid, { email, password }) {
       const address = String(email || '').trim();
@@ -222,6 +267,8 @@ export function createThermostat({ db, key, encrypt, decrypt, client = createTcc
       try { first = await readAll(jar); }
       catch (error) { if (error.code === 'unauthenticated') fail('permission-denied', 'TCC didn’t accept that email and password. Use the ones for the Total Connect Comfort app or mytotalconnectcomfort.com.'); throw error; }
       await ref.set({ credential:encrypt({ email:address, password:String(password), jar }, key(), owner), connectedAt:iso(now()), connectedBy:uid, lastLoginAt:iso(now()), needsReconnect:false, cache:first });
+      const plans = await loadPlans(); // the schedule's current times apply again on the next check
+      if (Object.keys(plans.applied || {}).length) await plansRef.set({ applied:Object.fromEntries(Object.keys(plans.applied).map(id => [id, null])) }, { merge:true });
       return { connected:true, ...first };
     },
     async disconnect() { await ref.delete(); return { connected:false }; },
@@ -233,25 +280,49 @@ export function createThermostat({ db, key, encrypt, decrypt, client = createTcc
       return { connected:true, ...fresh };
     },
     // One change to one thermostat, checked against its latest reading first.
-    async change(deviceId, change) {
-      const id = text(deviceId, 24);
-      if (!/^[\w-]{1,24}$/.test(id)) fail('invalid-argument', 'Choose a thermostat.');
-      const snap = await ref.get(), known = snap.exists ? snap.data()?.cache?.thermostats?.find(t => t.id === id) : null;
-      return withSession(async jar => {
-        // The list from the last reading saves a request; otherwise ask TCC.
-        const match = known ? { device:{ DeviceID:/^\d+$/.test(id) ? Number(id) : id, Name:known.name }, location:{ Name:known.place } }
-          : (await devices(jar)).find(item => String(item.device.DeviceID) === id);
-        if (!match) fail('not-found', 'That thermostat is no longer on the TCC account. Refresh the page.');
-        const session = await client.reading(jar, match.device.DeviceID);
-        if (session?.deviceLive === false || session?.communicationLost === true) fail('failed-precondition', `${text(match.device.Name || 'The thermostat')} is offline. Check its Wi-Fi.`);
-        const settings = planChange(session, change);
-        await client.submit(jar, { ...settings, DeviceID:match.device.DeviceID });
-        const thermostat = readThermostat(match.device, applySettings(session, settings), match.location);
-        const saved = (await ref.get()).data()?.cache;
-        const cache = saved?.thermostats ? { ...saved, thermostats:saved.thermostats.map(t => t.id === thermostat.id ? thermostat : t) } : null;
-        await ref.set({ cache }, { merge:true });
-        return { ok:true, thermostat };
-      });
+    async change(deviceId, change) { return changeWith(deviceIdOf(deviceId), () => change); },
+    // Saves one thermostat's schedule. Turned on: its current time applies now. Turned off:
+    // the thermostat goes back to its own program.
+    async saveSchedule(uid, deviceId, input = {}) {
+      const id = deviceIdOf(deviceId), home = (await ref.get()).data();
+      if (!home?.credential) fail('failed-precondition', 'Connect your Honeywell thermostat in Settings first.');
+      const known = home.cache?.thermostats?.find(t => t.id === id);
+      if (!known) fail('not-found', 'That thermostat is no longer on the TCC account. Refresh the page.');
+      const { plan, error } = checkPlan(input, known);
+      if (error) fail('invalid-argument', error);
+      const plans = await loadPlans(), was = plans.thermostats?.[id];
+      await plansRef.set({ thermostats:{ ...(plans.thermostats || {}), [id]:plan }, applied:{ ...(plans.applied || {}), [id]:null }, updatedAt:iso(now()), updatedBy:uid }, { merge:true });
+      let thermostat = known, note = null;
+      if (plan.on) {
+        const result = await applyPlan(id, plan, null);
+        if (result) await plansRef.set({ applied:{ ...(plans.applied || {}), [id]:result.record } }, { merge:true });
+        if (result?.thermostat) thermostat = result.thermostat;
+        if (result?.error) note = `Saved. ${result.error.message} It tries again in a few minutes.`;
+        if (result?.record.skipped) note = 'Saved. The system is off, so the schedule waits until it’s back on.';
+      } else if (was?.on && known.scheduled) {
+        try { thermostat = (await changeWith(id, t => t.mode === 'off' ? null : { hold:'schedule' })).thermostat; }
+        catch (error) { note = `Saved. ${error.message}`; }
+      }
+      return { ok:true, schedule:{ on:plan.on, periods:plan.periods, problem:null }, thermostat, note };
+    },
+    // Every few minutes: each thermostat on a schedule gets its current time once. Nothing is
+    // sent to TCC unless a time has changed; failures get a few spaced-out tries.
+    async watch() {
+      const plans = await loadPlans(), active = Object.entries(plans.thermostats || {}).filter(([, plan]) => plan?.on && plan.periods?.length);
+      if (!active.length) return { applied:0 };
+      const home = (await ref.get()).data();
+      if (!home?.credential || home.needsReconnect) return { applied:0, waiting:true };
+      const applied = { ...(plans.applied || {}) }; let count = 0, failed = 0;
+      for (const [id, plan] of active) {
+        const key = periodKey(currentPeriod(plan.periods, now(), timeZone)), last = applied[id];
+        if (!key || (last?.key === key && (last.ok || last.gaveUp || now() - Date.parse(last.at) < RETRY_GAP))) continue;
+        const result = await applyPlan(id, plan, last);
+        if (!result) continue;
+        applied[id] = result.record; if (result.record.ok) count += 1; else failed += 1;
+        if (result.error?.code === 'unauthenticated') break; // signed out: the rest would fail the same way
+      }
+      if (count || failed) await plansRef.set({ applied }, { merge:true });
+      return { applied:count, failed };
     }
   };
 }
