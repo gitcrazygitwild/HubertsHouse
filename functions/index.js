@@ -19,6 +19,7 @@ import { createPush, PushError } from './push.js';
 import { createSleepSound, SleepSoundError } from './sleep-sound.js';
 import { streamResponse } from './sleep-stream.js';
 import { createFlights, FlightError } from './flights.js';
+import { createThermostat, ThermostatError } from './thermostat.js';
 initializeApp();
 const db = getFirestore();
 const assignments = createAssignmentStore(db);
@@ -35,7 +36,7 @@ function endpoint(handler, extra = {}) {
     catch (error) {
       if (error instanceof HttpsError) throw error;
       if(error instanceof HuckleberryError && error.details?.service==='huckleberry') warn('Huckleberry request rejected',{operation:error.details.operation || 'authentication',reason:error.details.reason,...(error.details.httpStatus !== undefined ? {httpStatus:error.details.httpStatus} : {}),...(error.details.grpcCode !== undefined ? {grpcCode:error.details.grpcCode} : {})});
-      if (error instanceof CalendarError || error instanceof HuckleberryError || error instanceof NewsletterError || error instanceof SmartHomeError || error instanceof LitterRobotError || error instanceof PetLibroError || error instanceof PublixError || error instanceof PushError || error instanceof SleepSoundError || error instanceof FlightError) throw new HttpsError(error.code,error.message,error instanceof HuckleberryError ? error.details : undefined);
+      if (error instanceof CalendarError || error instanceof HuckleberryError || error instanceof NewsletterError || error instanceof SmartHomeError || error instanceof LitterRobotError || error instanceof PetLibroError || error instanceof PublixError || error instanceof PushError || error instanceof SleepSoundError || error instanceof FlightError || error instanceof ThermostatError) throw new HttpsError(error.code,error.message,error instanceof HuckleberryError ? error.details : undefined);
       // Never log request bodies, credentials, calendar data, or raw provider errors.
       throw new HttpsError('unavailable','The connected service is temporarily unavailable. Try again shortly.');
     }
@@ -432,6 +433,18 @@ export const petLibro = endpoint(async (uid, input = {}) => {
   if (input.action === 'snapshot') return petLibroService.snapshot({ force:input.force === true });
   if (input.action === 'feed') return petLibroService.feed(input.feederId, input.portions);
   throw new PetLibroError('invalid-argument', 'Choose a PetLibro action.');
+});
+
+// Honeywell thermostats through Total Connect Comfort (unofficial; functions/thermostat.js).
+// The TCC email and password are kept encrypted to sign in again when TCC ends the session.
+const thermostatService = createThermostat({ db, key:() => encryptionKey.value(), encrypt:encryptCredential, decrypt:decryptCredential, log:(message, data) => info(message, data) });
+export const thermostat = endpoint(async (uid, input = {}) => {
+  if (input.action === 'status') return thermostatService.status();
+  if (input.action === 'connect') return thermostatService.connect(uid, { email:input.email, password:input.password });
+  if (input.action === 'disconnect') return thermostatService.disconnect();
+  if (input.action === 'snapshot') return thermostatService.snapshot({ force:input.force === true });
+  if (input.action === 'change') return thermostatService.change(input.deviceId, input.change);
+  throw new ThermostatError('invalid-argument', 'Choose a thermostat action.');
 });
 
 // Publix weekly BOGOs for the Meals tab (unofficial; functions/publix.js). Public ad

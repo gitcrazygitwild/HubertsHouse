@@ -14,13 +14,14 @@ import { answerQuestion, isQuestion } from './ask.js';
 import { parseFlightCommand, describeFlightCommand } from './flight-spot.js';
 import { findSettings, openSetting } from './settings-search.js';
 import { flightLabel, flightHeadline, flightPhase, flightClock, leaveBy, expectedOut, expectedIn, RISK_LABEL } from './flight-model.js';
+import { thermostatAlert } from './thermostat-view.js';
 
 const $ = id => document.getElementById(id);
 const read = key => { try { return localStorage.getItem(key); } catch { return null; } };
 const write = (key, value) => { try { localStorage.setItem(key, value); } catch { /* optional */ } };
 const clock = date => new Date(date).toLocaleTimeString([], { hour:'numeric', minute:'2-digit' });
 const dayName = date => new Date(date).toLocaleDateString([], { weekday:'short' });
-let ctx, baby = null, forecast = null, litter = null, feeders = null, health = [], lastFlags = [], frankie = null, hush = null, flights = null;
+let ctx, baby = null, forecast = null, litter = null, feeders = null, health = [], lastFlags = [], frankie = null, hush = null, flights = null, thermostat = null;
 
 // ---------- Quick add ----------
 function draftPayload(draft) {
@@ -28,9 +29,9 @@ function draftPayload(draft) {
 }
 // ---------- Ask the house ----------
 // Questions typed (or said) into the quick-add box or ⌘K get an answer from ask.js.
-const askData = () => ({ now:new Date(), events:ctx.getEvents(), baby, frankie, forecast, hush, flights });
+const askData = () => ({ now:new Date(), events:ctx.getEvents(), baby, frankie, forecast, hush, flights, thermostat });
 export function askHouse(text) { return isQuestion(text) ? answerQuestion(text, askData()) : null; }
-const VIEW_NAMES = { frankie:'Frankie', calendar:'Calendar', settings:'Settings', today:'Today' };
+const VIEW_NAMES = { frankie:'Frankie', calendar:'Calendar', settings:'Settings', today:'Today', devices:'Devices' };
 export function speak(text, synth = globalThis.speechSynthesis, Utterance = globalThis.SpeechSynthesisUtterance) {
   if (!synth || !Utterance) return false;
   synth.cancel(); const line = new Utterance(text.replace(/[🛁🎂]/gu, '')); line.lang = 'en-US'; line.rate = 1; synth.speak(line); return true;
@@ -258,6 +259,8 @@ function renderNowNext() {
       detail:`${esc(flightHeadline(f))}${esc(leaveText)}`, sub:risk === 'some' || risk === 'high' ? esc(RISK_LABEL[risk]) : '' }));
   }
   if (litter) parts.push(tile({ tone:'device', icon:'🐈', link:viewLink('devices', `<strong>${esc(litter.name)}</strong>`), detail:litter.full ? 'drawer full' : `drawer ${litter.drawer}% full` }));
+  const warm = thermostatAlert(thermostat?.thermostats);
+  if (warm) parts.push(tile({ tone:'device', icon:'🌡️', link:viewLink('devices', `<strong>${esc(warm.name)}</strong>`), detail:esc(warm.detail) }));
   if (feeders) parts.push(tile({ tone:'device', icon:'🥣', link:viewLink('devices', `<strong>${esc(feeders.name)}</strong>`), detail:`${feeders.blocked ? 'outlet may be blocked' : 'food low'}${feeders.more ? ` · +${feeders.more} more` : ''}` }));
   const flags = forecast ? weatherFlags(events, forecast.days, now) : [];
   if (flags.length) parts.push(tile({ tone:'rain', icon:'☔', link:eventLink({ id:flags[0].id }, new Date(flags[0].start), `<strong>${esc(flags[0].title)}</strong>`), detail:`${esc(dayName(flags[0].start))} · ${flags[0].rain == null ? esc(flags[0].label) : `${flags[0].rain}% rain`}` }));
@@ -303,6 +306,7 @@ export function initUpgrades(options) {
   window.addEventListener('hh:birthdays', () => renderNowNext());
   window.addEventListener('hh:litter', event => { litter = event.detail; renderNowNext(); });
   window.addEventListener('hh:feeders', event => { feeders = event.detail; renderNowNext(); });
+  window.addEventListener('hh:thermostat', event => { thermostat = event.detail; renderNowNext(); });
   window.addEventListener('hh:health', event => { health = event.detail || []; renderNowNext(); });
   window.addEventListener('hh:forecast', event => { forecast = event.detail; renderNowNext(); renderSky(); });
   window.addEventListener('hh:events', () => requestAnimationFrame(() => { renderNowNext(); renderFreeNights(); }));

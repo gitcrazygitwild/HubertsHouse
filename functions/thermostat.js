@@ -1,0 +1,257 @@
+// Honeywell thermostats through Total Connect Comfort (TCC, mytotalconnectcomfort.com), for
+// the Devices page. Honeywell has no public API for TCC; this signs in the way the TCC
+// website does, following Home Assistant's Honeywell integration (aiosomecomfort):
+// - Sign in: POST /portal with the form fields UserName, Password, RememberMe, timeOffset.
+//   TCC answers with session cookies (.ASPXAUTH_TRUEHOME), which every later request sends.
+// - Thermostats: POST /portal/Location/GetLocationListData/?page=1&filter= (each location's Devices).
+// - Readings: GET /portal/Device/CheckDataSession/{DeviceID} (uiData, fanData).
+// - Changes: POST /portal/Device/SubmitControlScreenChanges, JSON with every field, null = unchanged.
+// TCC sessions expire and there's no token to refresh them, so the email and password are
+// kept encrypted (with the session cookies) in the server-only privateThermostat/home to sign
+// in again. Sign-ins are kept rare: at most one per request, none within 3 minutes of the
+// last, and a rejected one marks the connection for reconnecting instead of trying again.
+export class ThermostatError extends Error { constructor(code, message) { super(message); this.code = code; } }
+const fail = (code, message) => { throw new ThermostatError(code, message); };
+const BASE = 'https://mytotalconnectcomfort.com', AUTH = '.ASPXAUTH_TRUEHOME';
+const CACHE_MS = 2 * 60000, RELOGIN_GAP = 3 * 60000, MAX_THERMOSTATS = 4;
+// Index = the number TCC uses.
+export const SYSTEM_MODES = ['emheat', 'heat', 'off', 'cool', 'auto', 'auto'];
+export const HOLDS = ['schedule', 'temporary', 'permanent'];
+export const FAN_MODES = ['auto', 'on', 'circulate', 'schedule'];
+const SWITCH_KEY = { heat:'SwitchHeatAllowed', cool:'SwitchCoolAllowed', auto:'SwitchAutoAllowed', off:'SwitchOffAllowed', emheat:'SwitchEmergencyHeatAllowed' };
+const FAN_KEY = { auto:'fanModeAutoAllowed', on:'fanModeOnAllowed', circulate:'fanModeCirculateAllowed', schedule:'fanModeFollowScheduleAllowed' };
+const MODE_NAME = { heat:'heat', cool:'cool', auto:'auto', off:'off', emheat:'emergency heat' };
+const text = (value, max = 60) => String(value ?? '').trim().slice(0, max);
+const num = value => { if (value === null || value === undefined || value === '') return null; const n = Number(value); return Number.isFinite(n) ? n : null; };
+
+// ---------- Cookies (fetch keeps none, and drops them on redirects) ----------
+export function readCookies(response, jar = {}) {
+  const lines = response.headers?.getSetCookie?.() ?? (response.headers?.get?.('set-cookie') ? [response.headers.get('set-cookie')] : []);
+  for (const line of lines) {
+    const pair = String(line).split(';')[0], at = pair.indexOf('=');
+    if (at < 1) continue;
+    const name = pair.slice(0, at).trim(), value = pair.slice(at + 1).trim();
+    // An empty value (or one dated 1970) is TCC ending that cookie.
+    if (!value || /max-age=0\b|expires=[^;]*1970/i.test(line)) delete jar[name]; else jar[name] = value;
+  }
+  return jar;
+}
+export const cookieHeader = jar => Object.entries(jar || {}).map(([name, value]) => `${name}=${value}`).join('; ');
+
+// ---------- The TCC website, as Home Assistant's client talks to it ----------
+export function createTccClient({ fetch = globalThis.fetch } = {}) {
+  const HEADERS = { 'x-requested-with':'XMLHttpRequest', accept:'*/*', 'user-agent':'Mozilla/5.0 (compatible; household thermostat)' };
+  // One request, sending and keeping cookies. Redirects are followed only when signing in
+  // (and only on TCC); for data, a redirect means the session ended.
+  async function send(path, { method = 'GET', form, json, jar, follow = false }) {
+    let url = `${BASE}${path}`, body = form ? new URLSearchParams(form).toString() : json !== undefined ? JSON.stringify(json) : undefined;
+    let type = form ? 'application/x-www-form-urlencoded' : 'application/json';
+    for (let hops = 0; ; hops++) {
+      const response = await fetch(url, { method, redirect:'manual', body, signal:AbortSignal.timeout(20000), headers:{ ...HEADERS, 'content-type':type, ...(Object.keys(jar).length ? { cookie:cookieHeader(jar) } : {}) } });
+      readCookies(response, jar);
+      const next = response.status >= 300 && response.status < 400 ? response.headers.get('location') : null;
+      if (!next || !follow || hops >= 5) return response;
+      const target = new URL(next, url);
+      if (!/(^|\.)mytotalconnectcomfort\.com$/.test(target.hostname) || target.protocol !== 'https:') return response;
+      url = target.href; method = 'GET'; body = undefined; type = 'application/json';
+    }
+  }
+  async function json(path, jar, options = {}) {
+    const response = await send(path, { ...options, jar });
+    if (response.status === 401 || response.status === 403 || (response.status >= 300 && response.status < 400)) fail('unauthenticated', 'TCC signed this house out.');
+    if (response.status === 429) fail('resource-exhausted', 'TCC asked us to slow down. Try again in a few minutes.');
+    if (!response.ok) fail('unavailable', `TCC didn’t answer (${response.status}). Try again in a minute.`);
+    if (!/json/i.test(response.headers.get('content-type') || '')) fail('unauthenticated', 'TCC signed this house out.'); // its sign-in page, in HTML
+    return response.json();
+  }
+  return {
+    // Returns the session cookies. Whether TCC accepted the password shows on the first data
+    // request (a rejected sign-in leaves no working session).
+    async login(email, password) {
+      const jar = {};
+      const response = await send('/portal', { method:'POST', form:{ timeOffset:'480', UserName:email, Password:password, RememberMe:'false' }, jar, follow:true });
+      if (response.status >= 500 || response.status === 429) fail('unavailable', 'TCC sign-in isn’t answering right now. Try again in a few minutes.');
+      const check = await send('/portal', { jar, follow:true }); // what the TCC site does next; sets the rest of the session
+      if (check.status >= 500) fail('unavailable', 'TCC sign-in isn’t answering right now. Try again in a few minutes.');
+      if (!jar[AUTH] && check.status === 401) fail('permission-denied', 'TCC didn’t accept that email and password.');
+      return jar;
+    },
+    async locations(jar) { const data = await json('/portal/Location/GetLocationListData/?page=1&filter=', jar, { method:'POST' }); return Array.isArray(data) ? data : []; },
+    reading:(jar, deviceId) => json(`/portal/Device/CheckDataSession/${encodeURIComponent(deviceId)}?_=${Date.now()}`, jar),
+    async submit(jar, settings) {
+      const result = await json('/portal/Device/SubmitControlScreenChanges', jar, { method:'POST', json:{ DeviceID:null, SystemSwitch:null, HeatSetpoint:null, CoolSetpoint:null, HeatNextPeriod:null, CoolNextPeriod:null, StatusHeat:null, StatusCool:null, FanMode:null, ...settings } });
+      if (result?.success !== 1 && result?.success !== true) fail('unavailable', 'TCC didn’t take that change. Try again in a minute.');
+      return result;
+    }
+  };
+}
+
+// ---------- Readings ----------
+// Quarter hours since midnight (TCC's "next period") → "17:00".
+export const quarterHourClock = value => { const q = num(value); if (q === null || q < 0 || q >= 96) return null; const m = q * 15; return `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`; };
+// One thermostat in a simple shape. Readings TCC doesn't send stay null and are hidden.
+export function readThermostat(device = {}, session = {}, location = {}) {
+  const data = session?.latestData || {}, ui = data.uiData || {}, fan = data.fanData || {}, hasFan = data.hasFan === true;
+  const mode = SYSTEM_MODES[ui.SystemSwitchPosition] ?? null;
+  const which = mode === 'cool' ? 'Cool' : 'Heat', other = which === 'Heat' ? 'Cool' : 'Heat';
+  // In auto either side can be holding; the one that is wins.
+  const side = mode === 'auto' && !ui[`Status${which}`] && ui[`Status${other}`] ? other : which;
+  const hold = HOLDS[ui[`Status${side}`]] ?? null, out = ui.EquipmentOutputStatus;
+  return {
+    id:text(device.DeviceID, 24), name:text(device.Name || 'Thermostat'), place:text(location.Name || ''),
+    online:session?.deviceLive === undefined ? null : session.deviceLive === true && session.communicationLost !== true,
+    unit:ui.DisplayUnits === 'C' ? 'C' : 'F',
+    temperature:num(ui.DispTemperature),
+    humidity:ui.IndoorHumiditySensorAvailable === true && ui.IndoorHumiditySensorNotFault !== false ? num(ui.IndoorHumidity) : null,
+    outdoor:ui.OutdoorTemperatureAvailable === true ? num(ui.OutdoorTemperature) : null,
+    mode, modes:Object.keys(SWITCH_KEY).filter(m => ui[SWITCH_KEY[m]] === true),
+    heat:num(ui.HeatSetpoint), cool:num(ui.CoolSetpoint),
+    heatRange:[num(ui.HeatLowerSetptLimit), num(ui.HeatUpperSetptLimit)], coolRange:[num(ui.CoolLowerSetptLimit), num(ui.CoolUpperSetptLimit)],
+    deadband:num(ui.Deadband) || 0, scheduled:ui.ScheduleCapable !== false,
+    hold, holdUntil:hold === 'temporary' ? quarterHourClock(ui[`${side}NextPeriod`]) : null,
+    running:out === 1 ? 'heat' : out === 2 ? 'cool' : hasFan && fan.fanIsRunning === true ? 'fan' : out === 0 ? 'idle' : null,
+    fan:hasFan ? { mode:FAN_MODES[fan.fanMode] ?? null, modes:FAN_MODES.filter(m => fan[FAN_KEY[m]] === true), running:fan.fanIsRunning === true } : null
+  };
+}
+
+// ---------- Changes ----------
+// What to send TCC for one change: { mode }, { heat }, { cool }, { hold:'schedule'|'permanent' }
+// or { fan }. Checked against the thermostat's own limits. Like Home Assistant: a new
+// temperature while it follows the schedule becomes a hold until the next schedule change,
+// and the other setpoint moves too if they'd come closer than the thermostat allows.
+export function planChange(session = {}, change = {}) {
+  const data = session?.latestData || {}, ui = data.uiData || {}, fan = data.fanData || {}, settings = {};
+  if (!change || typeof change !== 'object') fail('invalid-argument', 'Choose a change.');
+  if (change.mode !== undefined) {
+    const mode = String(change.mode), key = SWITCH_KEY[mode];
+    if (!key || ui[key] !== true) fail('invalid-argument', `This thermostat can’t switch to ${MODE_NAME[mode] || 'that'}.`);
+    settings.SystemSwitch = SYSTEM_MODES.indexOf(mode);
+  }
+  for (const [field, which, other] of [['heat', 'Heat', 'Cool'], ['cool', 'Cool', 'Heat']]) {
+    if (change[field] === undefined) continue;
+    const raw = Number(change[field]), temp = ui.DisplayUnits === 'C' ? Math.round(raw * 2) / 2 : Math.round(raw);
+    const low = num(ui[`${which}LowerSetptLimit`]), high = num(ui[`${which}UpperSetptLimit`]);
+    if (!Number.isFinite(raw) || low === null || high === null || temp < low || temp > high) fail('invalid-argument', low === null ? 'Refresh the thermostat and try again.' : `Choose ${low}° to ${high}°.`);
+    const band = num(ui.Deadband) || 0, otherNow = num(settings[`${other}Setpoint`] ?? ui[`${other}Setpoint`]);
+    settings[`${which}Setpoint`] = temp;
+    if (otherNow !== null) settings[`${other}Setpoint`] = band > 0 && (which === 'Heat' ? otherNow - band <= temp : otherNow + band >= temp) ? (which === 'Heat' ? temp + band : temp - band) : otherNow;
+    if (ui.ScheduleCapable !== false && !ui.StatusHeat && !ui.StatusCool && settings.StatusHeat === undefined) { settings.StatusHeat = 1; settings.StatusCool = 1; }
+  }
+  if (change.hold !== undefined) {
+    if (!['schedule', 'permanent'].includes(change.hold) || ui.ScheduleCapable === false) fail('invalid-argument', 'This thermostat can’t do that.');
+    settings.StatusHeat = settings.StatusCool = HOLDS.indexOf(change.hold);
+  }
+  if (change.fan !== undefined) {
+    const mode = String(change.fan);
+    if (data.hasFan !== true || !FAN_KEY[mode] || fan[FAN_KEY[mode]] !== true) fail('invalid-argument', 'This thermostat’s fan can’t do that.');
+    settings.FanMode = FAN_MODES.indexOf(mode);
+  }
+  if (!Object.keys(settings).length) fail('invalid-argument', 'Choose a change.');
+  return settings;
+}
+// The reading as it will be once TCC passes the change on (it reaches the thermostat within a minute or so).
+export function applySettings(session = {}, settings = {}) {
+  const next = structuredClone(session || {}), data = next.latestData ||= {}, ui = data.uiData ||= {}, fan = data.fanData ||= {};
+  if (settings.SystemSwitch != null) ui.SystemSwitchPosition = settings.SystemSwitch;
+  for (const key of ['HeatSetpoint', 'CoolSetpoint', 'StatusHeat', 'StatusCool', 'HeatNextPeriod', 'CoolNextPeriod']) if (settings[key] != null) ui[key] = settings[key];
+  if (settings.FanMode != null) fan.fanMode = settings.FanMode;
+  return next;
+}
+
+// ---------- The household's connection ----------
+export function createThermostat({ db, key, encrypt, decrypt, client = createTccClient(), now = Date.now, log = () => {} }) {
+  const ref = db.doc('privateThermostat/home'), owner = 'tcc:household';
+  const iso = t => new Date(t).toISOString();
+  async function load() {
+    const snap = await ref.get(), record = snap.exists ? snap.data() : null;
+    if (!record?.credential) fail('failed-precondition', 'Connect your Honeywell thermostat in Settings first.');
+    return { record, secret:decrypt(record.credential, key(), owner) };
+  }
+  const save = (secret, extra = {}) => ref.set({ credential:encrypt(secret, key(), owner), ...extra }, { merge:true });
+  // Run with the saved session; if TCC ended it, sign in again (once) and run again.
+  async function withSession(work) {
+    const { record, secret } = await load(), jar = { ...(secret.jar || {}) }, before = JSON.stringify(jar);
+    // Signed out for good (a changed password): no more tries until someone reconnects, so a
+    // wrong password is never sent again and again (TCC can lock the account).
+    if (record.needsReconnect) fail('unauthenticated', 'TCC signed this house out. Connect it again in Settings.');
+    try {
+      const result = await work(jar);
+      if (JSON.stringify(jar) !== before) await save({ ...secret, jar });          // TCC refreshes its cookies as you go
+      return result;
+    } catch (error) {
+      if (error.code !== 'unauthenticated') throw error;
+      if (record.lastLoginAt && now() - Date.parse(record.lastLoginAt) < RELOGIN_GAP) fail('unavailable', 'TCC isn’t letting us in right now. Try again in a few minutes.');
+      const reconnect = async () => { await ref.set({ needsReconnect:true }, { merge:true }); fail('unauthenticated', 'TCC signed this house out. Connect it again in Settings.'); };
+      let fresh;
+      try { fresh = await client.login(secret.email, secret.password); }
+      catch (again) { if (again.code === 'unavailable') throw again; return reconnect(); }
+      await save({ ...secret, jar:fresh }, { lastLoginAt:iso(now()), needsReconnect:false });
+      try {
+        const result = await work(fresh);
+        await save({ ...secret, jar:fresh });
+        return result;
+      } catch (again) { if (again.code === 'unauthenticated') return reconnect(); throw again; } // the password changed
+    }
+  }
+  async function devices(jar) {
+    const list = [];
+    for (const location of await client.locations(jar)) for (const device of Array.isArray(location?.Devices) ? location.Devices : []) if (device?.DeviceID != null) list.push({ device, location });
+    return list.slice(0, MAX_THERMOSTATS);
+  }
+  async function readAll(jar) {
+    const found = await devices(jar);
+    const read = await Promise.all(found.map(async ({ device, location }) => {
+      const session = await client.reading(jar, device.DeviceID);
+      return { thermostat:readThermostat(device, session, location), fields:Object.keys(session?.latestData?.uiData || {}) };
+    }));
+    // Field names only (never values), to adjust the parser if TCC changes them.
+    if (read.length) log('TCC fields', { fields:[...new Set(read.flatMap(item => item.fields))].sort().slice(0, 120) });
+    return { thermostats:read.map(item => item.thermostat), checkedAt:iso(now()) };
+  }
+  return {
+    async status() {
+      const snap = await ref.get(), record = snap.exists ? snap.data() : null;
+      return { connected:!!record?.credential, needsReconnect:record?.needsReconnect === true, connectedAt:record?.connectedAt || null };
+    },
+    async connect(uid, { email, password }) {
+      const address = String(email || '').trim();
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(address) || address.length > 254) fail('invalid-argument', 'Enter your TCC account email.');
+      if (!password || String(password).length > 200) fail('invalid-argument', 'Enter your TCC account password.');
+      const jar = await client.login(address, String(password));
+      let first;
+      try { first = await readAll(jar); }
+      catch (error) { if (error.code === 'unauthenticated') fail('permission-denied', 'TCC didn’t accept that email and password. Use the ones for the Total Connect Comfort app or mytotalconnectcomfort.com.'); throw error; }
+      await ref.set({ credential:encrypt({ email:address, password:String(password), jar }, key(), owner), connectedAt:iso(now()), connectedBy:uid, lastLoginAt:iso(now()), needsReconnect:false, cache:first });
+      return { connected:true, ...first };
+    },
+    async disconnect() { await ref.delete(); return { connected:false }; },
+    async snapshot({ force = false } = {}) {
+      const snap = await ref.get(), record = snap.exists ? snap.data() : null;
+      if (!force && record?.credential && !record.needsReconnect && record.cache?.checkedAt && now() - Date.parse(record.cache.checkedAt) < CACHE_MS) return { connected:true, ...record.cache };
+      const fresh = await withSession(readAll);
+      await ref.set({ cache:fresh }, { merge:true });
+      return { connected:true, ...fresh };
+    },
+    // One change to one thermostat, checked against its latest reading first.
+    async change(deviceId, change) {
+      const id = text(deviceId, 24);
+      if (!/^[\w-]{1,24}$/.test(id)) fail('invalid-argument', 'Choose a thermostat.');
+      const snap = await ref.get(), known = snap.exists ? snap.data()?.cache?.thermostats?.find(t => t.id === id) : null;
+      return withSession(async jar => {
+        // The list from the last reading saves a request; otherwise ask TCC.
+        const match = known ? { device:{ DeviceID:/^\d+$/.test(id) ? Number(id) : id, Name:known.name }, location:{ Name:known.place } }
+          : (await devices(jar)).find(item => String(item.device.DeviceID) === id);
+        if (!match) fail('not-found', 'That thermostat is no longer on the TCC account. Refresh the page.');
+        const session = await client.reading(jar, match.device.DeviceID);
+        if (session?.deviceLive === false || session?.communicationLost === true) fail('failed-precondition', `${text(match.device.Name || 'The thermostat')} is offline. Check its Wi-Fi.`);
+        const settings = planChange(session, change);
+        await client.submit(jar, { ...settings, DeviceID:match.device.DeviceID });
+        const thermostat = readThermostat(match.device, applySettings(session, settings), match.location);
+        const saved = (await ref.get()).data()?.cache;
+        const cache = saved?.thermostats ? { ...saved, thermostats:saved.thermostats.map(t => t.id === thermostat.id ? thermostat : t) } : null;
+        await ref.set({ cache }, { merge:true });
+        return { ok:true, thermostat };
+      });
+    }
+  };
+}

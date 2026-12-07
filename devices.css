@@ -83,3 +83,43 @@
 .feeder-actions select { border:1px solid var(--border); border-radius:10px; padding:9px 10px; background:var(--soft); color:var(--text); min-height:40px; }
 .feeder-today { margin:4px 0 0; font-size:14px; }
 @media (max-width:650px) { .lr-robot.feeder header { flex-direction:column; align-items:stretch; } .feeder-actions { flex-wrap:nowrap; justify-content:flex-start; } .feeder-actions select { flex:1; min-width:0; } }
+
+/* Honeywell thermostat (thermostat-view.js) */
+.thermostat-card { margin-bottom:22px; }
+.tstat { border:1px solid var(--border); border-radius:16px; padding:14px 16px; margin-bottom:12px; background:var(--card); }
+.tstat.is-heat { background:linear-gradient(135deg, rgba(232, 128, 72, .12), transparent 65%), var(--card); }
+.tstat.is-cool { background:linear-gradient(135deg, rgba(80, 150, 220, .13), transparent 65%), var(--card); }
+.tstat header { display:flex; align-items:flex-start; justify-content:space-between; gap:12px; margin-bottom:10px; }
+.tstat h3 { margin:0; font-size:15px; letter-spacing:0; font-weight:600; }
+.tstat header small { color:var(--muted); font-size:12px; }
+.tstat-doing { font-size:12px; font-weight:600; padding:4px 10px; border-radius:999px; background:var(--soft); white-space:nowrap; }
+.tstat.is-heat .tstat-doing { background:rgba(232, 128, 72, .18); color:#a24a17; }
+.tstat.is-cool .tstat-doing { background:rgba(80, 150, 220, .18); color:#1f5f97; }
+.tstat.is-offline .tstat-doing { background:rgba(240, 190, 90, .22); color:#8a5d14; }
+.tstat-body { display:flex; align-items:center; gap:20px; flex-wrap:wrap; }
+.tstat-now { display:flex; flex-direction:column; min-width:84px; }
+.tstat-temp { font-size:46px; line-height:1; font-weight:300; letter-spacing:-1px; font-variant-numeric:tabular-nums; }
+.tstat-now small { color:var(--muted); font-size:12px; margin-top:4px; }
+.tstat-sets { display:flex; flex-direction:column; gap:8px; flex:1 1 210px; }
+.tstat-set { display:flex; align-items:center; gap:10px; }
+.tstat-set > span { font-size:13px; color:var(--muted); min-width:56px; }
+.tstat-set strong { font-size:22px; font-weight:600; min-width:50px; text-align:center; font-variant-numeric:tabular-nums; }
+.tstat-heat strong { color:#c2581f; }
+.tstat-cool strong { color:#2b74b8; }
+.tstat-step { width:40px; height:40px; border-radius:50%; border:1px solid var(--border); background:var(--soft); color:var(--text); font-size:20px; line-height:1; cursor:pointer; display:inline-grid; place-items:center; padding:0; }
+.tstat-step:disabled { opacity:.4; cursor:default; }
+.tstat-note { font-size:13px; color:var(--muted); margin:0; }
+.tstat-hold { display:flex; align-items:center; gap:8px; flex-wrap:wrap; margin-top:12px; font-size:13px; color:var(--muted); }
+.tstat-hold span { flex:1 1 180px; }
+.tstat-hold .btn { min-height:34px; padding:6px 12px; font-size:13px; }
+.tstat-row { display:flex; align-items:center; gap:10px; margin-top:10px; flex-wrap:wrap; }
+.tstat-label { font-size:11px; color:var(--muted); min-width:38px; text-transform:uppercase; letter-spacing:.06em; }
+.tstat-seg { display:inline-flex; flex-wrap:wrap; border:1px solid var(--border); border-radius:12px; overflow:hidden; background:var(--soft); }
+.tstat-seg button { border:0; background:transparent; color:var(--text); padding:8px 13px; font-size:13px; min-height:36px; cursor:pointer; }
+.tstat-seg button + button { border-left:1px solid var(--border); }
+.tstat-seg button[aria-pressed="true"] { background:var(--card); font-weight:600; box-shadow:inset 0 -2px 0 var(--accent); }
+.tstat-seg button:disabled { opacity:.55; cursor:default; }
+[data-theme="dark"] .tstat.is-heat .tstat-doing, [data-theme="dark"] .tstat-heat strong { color:#f2a77c; }
+[data-theme="dark"] .tstat.is-cool .tstat-doing, [data-theme="dark"] .tstat-cool strong { color:#8ec2f0; }
+[data-theme="dark"] .tstat.is-offline .tstat-doing { color:#e8c27a; }
+@media (max-width:650px) { .tstat-temp { font-size:40px; } .tstat-body { gap:14px; } .tstat-sets { flex-basis:100%; } }

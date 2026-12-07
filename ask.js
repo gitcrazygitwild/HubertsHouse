@@ -10,6 +10,7 @@ import { birthdaysInRange } from './birthdays-model.js';
 import { lastNight } from './night-insights.js';
 import { whosHot, catsAgree, AGREE_MINUTES } from './prediction-log.js';
 import { flightLabel, flightHeadline, leaveBy, RISK_LABEL, flightPhase } from './flight-model.js';
+import { thermostatSentence } from './thermostat-view.js';
 
 const DAY = 86400000, WEEKDAYS = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday'];
 const clock = value => new Date(value).toLocaleTimeString('en-US', { hour:'numeric', minute:'2-digit' });
@@ -41,7 +42,7 @@ const onDay = (events, day) => {
 };
 const describeEvent = e => e.allDay ? e.title : `${e.title} at ${clock(e.start)}`;
 
-export function answerQuestion(text, { now = new Date(), events = [], baby = null, frankie = null, forecast = null, hush = null, flights = null } = {}) {
+export function answerQuestion(text, { now = new Date(), events = [], baby = null, frankie = null, forecast = null, hush = null, flights = null, thermostat = null } = {}) {
   const t = String(text || '').toLowerCase().replace(/[’']/g, "'").trim();
   if (!t) return null;
   const name = baby?.name || frankie?.snapshot?.name || 'Frankie';
@@ -92,6 +93,12 @@ export function answerQuestion(text, { now = new Date(), events = [], baby = nul
     const hot = whosHot(score.results), leader = score.summary.find(m => m.key === score.leader);
     const form = hot ? (hot.hot ? `${hot.headline.replace(/^🔥 /, '')}.${hot.chill ? ` ${hot.chill.replace(/^🧊 /, '')}.` : ''}` : `${hot.headline}.`) : '';
     return { answer:`${form}${leader ? ` Overall, ${leader.owner}’s ${leader.name} leads at ±${leader.mae} min across ${leader.n} naps.` : ''}`.trim(), view:'frankie' };
+  }
+  // Before the weather: "how warm is it inside", "what's the thermostat at", "is the heat on".
+  if (/\b(thermostat|furnace|hvac|a\/c|ac|air condition(ing|er)?|heat(ing|er)? (on|running|going|set)|is the heat|the heat on)\b/.test(t) || (/\b(inside|indoors|in here|in the house|upstairs|downstairs)\b/.test(t) && /\b(temp|temperature|warm|cold|hot|chilly|degrees)\b/.test(t))) {
+    const list = thermostat?.thermostats || [];
+    if (!list.length) return thermostat && !thermostat.connected ? { answer:'Connect your Honeywell thermostat first, in Settings → Honeywell thermostat.', view:'settings' } : { answer:'The thermostat hasn’t answered yet. Open Devices to check it.', view:'devices' };
+    return { answer:list.map(thermostatSentence).join(' '), view:'devices' };
   }
   if (/\b(hush|white noise|sleep sound|sound machine)\b/.test(t)) {
     if (!hush?.connected) return { answer:'Hush needs Sonos connected first (Settings → Philips Hue and Sonos).', view:'settings' };
