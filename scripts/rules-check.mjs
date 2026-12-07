@@ -92,5 +92,14 @@ await expect('member reads service health', 200, await req('GET', 'serviceHealth
 await expect('stranger cannot read service health', 403, await req('GET', 'serviceHealth/huckleberry', null, token('x9')));
 await expect('members cannot write service health', 403, await req('PATCH', 'serviceHealth/huckleberry', fields({ service:'huckleberry', problem:'unreachable' }), token('m1')));
 await expect('members cannot delete service health', 403, await req('DELETE', 'serviceHealth/huckleberry', null, token('m1')));
+// Flights: members read what the server saved; nobody writes them directly; the key is closed.
+console.log('setup flight', await req('PATCH', 'flights/aa1234-2026-12-20', fields({ ident:'AA1234', date:'2026-12-20', done:false }), 'owner'));
+await expect('member reads a tracked flight', 200, await req('GET', 'flights/aa1234-2026-12-20', null, token('m1')));
+await expect('stranger cannot read flights', 403, await req('GET', 'flights/aa1234-2026-12-20', null, token('x9')));
+await expect('members cannot write a flight directly', 403, await req('PATCH', 'flights/aa1234-2026-12-20', fields({ ident:'AA1234', date:'2026-12-20', done:true }), token('m1')));
+await expect('members cannot add a flight directly', 403, await req('PATCH', 'flights/dl1-2026-12-21', fields({ ident:'DL1', date:'2026-12-21', done:false }), token('m1')));
+await expect('members cannot delete a flight directly', 403, await req('DELETE', 'flights/aa1234-2026-12-20', null, token('m1')));
+await expect('the FlightAware key is closed', 403, await req('GET', 'privateFlightSettings/home', null, token('m1')));
+await expect('members cannot write the FlightAware key', 403, await req('PATCH', 'privateFlightSettings/home', fields({ cap:5000 }), token('m1')));
 console.log(results.join('\n'));
 process.exit(results.some(r => r.startsWith('FAIL')) ? 1 : 0);

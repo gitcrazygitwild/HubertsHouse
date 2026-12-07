@@ -76,3 +76,17 @@ test('the cats and Hush: who’s hot, do they agree, is Hush on', () => {
   assert.match(answerQuestion('is the white noise on?', { now, hush:{ connected:true, auto:true, state:{ playing:false } } }).answer, /^Hush is off\. It starts by itself/);
   assert.match(answerQuestion('is hush on', { now, hush:null }).answer, /needs Sonos connected/);
 });
+
+test('flights: the next one tracked, when to leave and our call', () => {
+  const Z = (h, min = 0) => new Date(Date.UTC(2026, 10, 24, h, min)).toISOString();
+  const port = (code, city) => ({ code, tz:'America/New_York', city });
+  const leg = scheduled => ({ scheduled, estimated:null, actual:null });
+  const status = { ident:'AA1234', origin:port('RIC', 'Richmond'), destination:port('BOS', 'Boston'), out:leg(Z(19)), off:leg(Z(19, 15)), on:leg(Z(20, 35)), in:leg(Z(20, 45)), gate:{ origin:'B4' }, cancelled:false, diverted:false };
+  const flights = { settings:{ homeAirport:'RIC', driveMinutes:25, airportMinutes:90 }, flights:[
+    { id:'aa1234-2026-11-24', ident:'AA1234', date:'2026-11-24', status, call:{ risk:'some', reasons:[{ text:'Your plane is running late.' }] } },
+    { id:'aa2231-2026-11-28', ident:'AA2231', date:'2026-11-28', status:null }] };
+  assert.equal(answerQuestion('when is our flight?', { now, flights }).answer, 'AA 1234 to Boston: On time · 2:00 PM. Leave by 12:05 PM, gate B4. Our call: some delay risk: Your plane is running late. (1 more tracked.)');
+  assert.equal(answerQuestion('is the plane delayed?', { now, flights:{ ...flights, flights:[flights.flights[1]] } }).answer, 'AA 2231 on Saturday, Nov 28: FlightAware doesn’t list it yet. Tracking starts about two days before.');
+  assert.match(answerQuestion('any flights?', { now, flights:{ flights:[] } }).answer, /^No flights are tracked\. Type “track AA 1234 Fri”/);
+  assert.equal(answerQuestion('is it delayed?', { now }), null, 'without flights, “delayed” alone isn’t a flight question');
+});

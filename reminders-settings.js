@@ -1,12 +1,12 @@
 // Settings → Reminders on this phone: turn on Web Push (bins out tonight, bath night,
-// Frankie's next bottle, nap time soon), choose which, send a test, or turn off. iPhones need the
+// Frankie's next bottle, nap time soon, flights), choose which, send a test, or turn off. iPhones need the
 // home-screen app (iOS 16.4 or later); Safari tabs can't receive them.
 import { getFunctions, httpsCallable } from 'https://www.gstatic.com/firebasejs/12.9.0/firebase-functions.js';
 import { config } from './config.js';
 import { showNotice } from './household.js';
 
 const $ = id => document.getElementById(id);
-const CHOICES = [['bins', '🗑️ Bins out tonight', '7 PM the evening before a pickup'], ['bath', '🛁 Bath night', '5:30 PM on bath days'], ['bottle', '🍼 Frankie’s next bottle', 'About 20 minutes before it’s due, while she’s awake'], ['nap', '😴 Nap time soon', 'About 20 minutes before the cats’ call for her next nap or bedtime']];
+const CHOICES = [['bins', '🗑️ Bins out tonight', '7 PM the evening before a pickup'], ['bath', '🛁 Bath night', '5:30 PM on bath days'], ['bottle', '🍼 Frankie’s next bottle', 'About 20 minutes before it’s due, while she’s awake'], ['nap', '😴 Nap time soon', 'About 20 minutes before the cats’ call for her next nap or bedtime'], ['flight', '✈️ Flights', 'Delays, gate changes, when to leave for the airport and landings, for flights you track']];
 let call = null, demo = false, state = { supported:false, permission:'default', subscribed:false, prefs:null, endpoint:null }, busy = false;
 const message = e => e?.code === 'functions/not-found' ? 'Reminders are still deploying. Try again in a few minutes.' : e?.message || 'Reminders couldn’t be reached. Try again shortly.';
 export function pushSupport(win = globalThis) {
@@ -22,7 +22,7 @@ export function keyBytes(base64url) {
   return Uint8Array.from(raw, c => c.charCodeAt(0));
 }
 export function remindersHTML(s, { demo:preview = false } = {}) {
-  if (preview) return `<p class="tiny muted">In the household app, each phone can get reminders. This preview doesn’t turn any on.</p>${choiceList(s.prefs || { bins:true, bath:true, bottle:true, nap:false }, true)}`;
+  if (preview) return `<p class="tiny muted">In the household app, each phone can get reminders. This preview doesn’t turn any on.</p>${choiceList(s.prefs || { bins:true, bath:true, bottle:true, nap:false, flight:true }, true)}`;
   if (!s.supported) return s.reason === 'ios-tab'
     ? '<p class="tiny">On iPhone, reminders work in the home-screen app: tap <b>Share</b> → <b>Add to Home Screen</b>, open Hubert’s House from there, and come back to this card.</p>'
     : '<p class="tiny muted">This browser can’t show reminders. Try the home-screen app on your phone.</p>';
@@ -56,7 +56,7 @@ async function act(kind) {
       if (permission !== 'granted') return;
       const reg = await registration(), { data } = await call({ action:'key' });
       const sub = await reg.pushManager.subscribe({ userVisibleOnly:true, applicationServerKey:keyBytes(data.publicKey) });
-      const result = await call({ action:'subscribe', subscription:sub.toJSON(), prefs:{ bins:true, bath:true, bottle:true, nap:false }, label:navigator.userAgent.includes('iPhone') ? 'iPhone' : 'This device' });
+      const result = await call({ action:'subscribe', subscription:sub.toJSON(), prefs:{ bins:true, bath:true, bottle:true, nap:false, flight:true }, label:navigator.userAgent.includes('iPhone') ? 'iPhone' : 'This device' });
       state = { ...state, subscribed:true, prefs:result.data.prefs, endpoint:sub.endpoint };
       showNotice('Reminders are on for this phone. 🐾');
     } else if (kind === 'test') {

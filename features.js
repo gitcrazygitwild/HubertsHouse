@@ -9,7 +9,7 @@ import { initWorldBriefing } from './world-briefing.js';
 import { initInstall } from './install-app.js';
 import { initPullRefresh } from './pull-refresh.js';
 import { initHypotheses, memoryHypotheses } from './hypotheses-view.js';
-import { predictionStore, hypothesisStore, settingsStore, trashStore, firestoreStore, healthStore } from './stores.js';
+import { predictionStore, hypothesisStore, settingsStore, trashStore, firestoreStore, healthStore, flightStore } from './stores.js';
 import { initHealth, memoryHealthStore } from './health-view.js';
 import { initDevices } from './devices.js';
 import { initLitter } from './litter.js';
@@ -21,6 +21,7 @@ import { initBirthdays } from './birthdays.js';
 import { demoMealStore } from './demo.js';
 import { initReminders } from './reminders-settings.js';
 import { initSleepSound } from './sleep-sound-settings.js';
+import { initFlights } from './flights.js';
 
 const describe = error => String(error?.code || error?.name || 'error').replace(/^[a-z]+\//, '');
 
@@ -40,7 +41,7 @@ export function startParts(parts, onFailure = () => {}) {
 }
 
 // Every part after the calendar and the household lists, in the order they start.
-export function featureParts({ app = null, db = null, demo = false, startUpgrades, calendarChanged, bathChanged }) {
+export function featureParts({ app = null, db = null, demo = false, startUpgrades, calendarChanged, bathChanged, getEvents = () => [] }) {
   const sampleHunches = [{ text:'She sleeps longer on bath nights', factor:'bath', outcome:'nightLength', direction:'more' }, { text:'She’s fussier on days Hubert sits on her play mat' }];
   const sampleHealth = () => ['huckleberry', 'publix', 'email'].map(service => ({ service, lastOk:new Date(Date.now() - 20 * 60000).toISOString(), problem:null }));
   return [
@@ -61,6 +62,7 @@ export function featureParts({ app = null, db = null, demo = false, startUpgrade
     ['Trash days', () => initTrashDays({ store:demo ? memoryTrashStore() : trashStore(db), onChange:bathChanged })],
     ['Reminders', () => initReminders(app, { demo })],
     ['Sleep sound', () => initSleepSound(app, { demo })],
+    ['Flights', () => initFlights(app, { demo, store:demo ? null : flightStore(db), getEvents })],
     ['Connections', () => initHealth({ store:demo ? memoryHealthStore(sampleHealth()) : healthStore(db) })]
   ];
 }

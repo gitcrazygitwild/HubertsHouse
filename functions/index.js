@@ -18,6 +18,7 @@ import { createHealth } from './service-health.js';
 import { createPush, PushError } from './push.js';
 import { createSleepSound, SleepSoundError } from './sleep-sound.js';
 import { streamResponse } from './sleep-stream.js';
+import { createFlights, FlightError } from './flights.js';
 initializeApp();
 const db = getFirestore();
 const assignments = createAssignmentStore(db);
@@ -34,7 +35,7 @@ function endpoint(handler, extra = {}) {
     catch (error) {
       if (error instanceof HttpsError) throw error;
       if(error instanceof HuckleberryError && error.details?.service==='huckleberry') warn('Huckleberry request rejected',{operation:error.details.operation || 'authentication',reason:error.details.reason,...(error.details.httpStatus !== undefined ? {httpStatus:error.details.httpStatus} : {}),...(error.details.grpcCode !== undefined ? {grpcCode:error.details.grpcCode} : {})});
-      if (error instanceof CalendarError || error instanceof HuckleberryError || error instanceof NewsletterError || error instanceof SmartHomeError || error instanceof LitterRobotError || error instanceof PetLibroError || error instanceof PublixError || error instanceof PushError || error instanceof SleepSoundError) throw new HttpsError(error.code,error.message,error instanceof HuckleberryError ? error.details : undefined);
+      if (error instanceof CalendarError || error instanceof HuckleberryError || error instanceof NewsletterError || error instanceof SmartHomeError || error instanceof LitterRobotError || error instanceof PetLibroError || error instanceof PublixError || error instanceof PushError || error instanceof SleepSoundError || error instanceof FlightError) throw new HttpsError(error.code,error.message,error instanceof HuckleberryError ? error.details : undefined);
       // Never log request bodies, credentials, calendar data, or raw provider errors.
       throw new HttpsError('unavailable','The connected service is temporarily unavailable. Try again shortly.');
     }
@@ -509,4 +510,15 @@ export const babyWatch = onSchedule({ schedule:'*/10 6-21 * * *', timeZone:HOUSE
   if (!snapshot) return;
   const saved = await captureSweetspot({ db, snapshot, stamp:() => FieldValue.serverTimestamp() }).catch(error => { warn('SweetSpot capture failed', { code:error?.code || null }); return null; });
   if (saved) info('SweetSpot saved for the scoreboard', { id:saved.id });
+});
+
+// ---------- Flights ----------
+// Flights the household tracks (functions/flights.js): FlightAware for the flight and the plane
+// coming in, the FAA and the airport forecasts for our delay call. flightWatch looks again at
+// the flights that are due and sends phone alerts; with nothing tracked it reads one collection.
+const flightService = createFlights({ db, key:() => encryptionKey.value(), encrypt:encryptCredential, decrypt:decryptCredential, notify:list => push.notify(list) });
+export const flights = endpoint((uid, input) => flightService.handle(uid, input), { timeoutSeconds:90 });
+export const flightWatch = onSchedule({ schedule:'*/15 * * * *', timeZone:HOUSE_TZ, region:'us-central1', secrets:[encryptionKey], timeoutSeconds:240, memory:'256MiB', cpu:'gcf_gen1', maxInstances:1, retryCount:0 }, async () => {
+  const result = await flightService.watch().catch(error => { warn('Flight check failed', { code:error?.code || null }); return null; });
+  if (result?.checked || result?.leave) info('Flights checked', result);
 });

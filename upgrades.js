@@ -11,13 +11,15 @@ import { catsConsensus } from './baby-model.js';
 import { freeEvenings, dateNightDraft } from './free-nights.js';
 import { skyState, skyArt } from './sky.js';
 import { answerQuestion, isQuestion } from './ask.js';
+import { parseFlightCommand, describeFlightCommand } from './flight-spot.js';
+import { flightLabel, flightHeadline, flightPhase, flightClock, leaveBy, expectedOut, expectedIn, RISK_LABEL } from './flight-model.js';
 
 const $ = id => document.getElementById(id);
 const read = key => { try { return localStorage.getItem(key); } catch { return null; } };
 const write = (key, value) => { try { localStorage.setItem(key, value); } catch { /* optional */ } };
 const clock = date => new Date(date).toLocaleTimeString([], { hour:'numeric', minute:'2-digit' });
 const dayName = date => new Date(date).toLocaleDateString([], { weekday:'short' });
-let ctx, baby = null, forecast = null, litter = null, feeders = null, health = [], lastFlags = [], frankie = null, hush = null;
+let ctx, baby = null, forecast = null, litter = null, feeders = null, health = [], lastFlags = [], frankie = null, hush = null, flights = null;
 
 // ---------- Quick add ----------
 function draftPayload(draft) {
@@ -25,7 +27,7 @@ function draftPayload(draft) {
 }
 // ---------- Ask the house ----------
 // Questions typed (or said) into the quick-add box or ⌘K get an answer from ask.js.
-const askData = () => ({ now:new Date(), events:ctx.getEvents(), baby, frankie, forecast, hush });
+const askData = () => ({ now:new Date(), events:ctx.getEvents(), baby, frankie, forecast, hush, flights });
 export function askHouse(text) { return isQuestion(text) ? answerQuestion(text, askData()) : null; }
 const VIEW_NAMES = { frankie:'Frankie', calendar:'Calendar', settings:'Settings', today:'Today' };
 export function speak(text, synth = globalThis.speechSynthesis, Utterance = globalThis.SpeechSynthesisUtterance) {
@@ -48,22 +50,25 @@ function initAsk() {
   });
   window.addEventListener('hh:frankie', event => { frankie = event.detail || null; });
   window.addEventListener('hh:hush', event => { hush = event.detail || null; });
+  window.addEventListener('hh:flights', event => { flights = event.detail || null; renderNowNext(); });
 }
 
 function initQuickAdd() {
   const form = $('quickAddForm'), input = $('quickAddInput'), preview = $('quickAddPreview'), submit = form.querySelector('[type="submit"]');
-  // A question that has an answer wins (“how long has Frankie been awake?” is not a wake-up log), then Frankie logs (“frankie bottle 10:30am 4oz”), then calendar plans.
+  // A question that has an answer wins (“how long has Frankie been awake?” is not a wake-up log), then Frankie logs (“frankie bottle 10:30am 4oz”), then flights to track (“track AA 1234 Fri”), then calendar plans.
+  const read = () => { const answer = askHouse(input.value), log = answer ? null : parseBabyLog(input.value), flight = log || answer ? null : parseFlightCommand(input.value), draft = log || answer || flight ? null : parseQuickAdd(input.value); return { answer, log, flight, draft }; };
   const update = () => {
-    const answer = askHouse(input.value), log = answer ? null : parseBabyLog(input.value), draft = log || answer ? null : parseQuickAdd(input.value);
-    preview.textContent = !input.value.trim() ? '' : log ? `↵ ${describeBabyLog(log)}` : answer ? '↵ Ask Hubert’s House' : draft ? `↵ ${describeDraft(draft)}` : 'Add a day or time — “Fri 7pm”, “tomorrow”, “Dec 5” — log for Frankie: “4oz”, “wet”, “nap 1-2:15”, “down 7:40”, “up” — or ask: “what’s on Friday?”';
-    preview.dataset.ready = String(!!(log || draft || answer));
+    const { answer, log, flight, draft } = read();
+    preview.textContent = !input.value.trim() ? '' : log ? `↵ ${describeBabyLog(log)}` : answer ? '↵ Ask Hubert’s House' : flight ? `↵ ${describeFlightCommand(flight)}` : draft ? `↵ ${describeDraft(draft)}` : 'Add a day or time — “Fri 7pm”, “tomorrow”, “Dec 5” — log for Frankie: “4oz”, “wet”, “nap 1-2:15”, “down 7:40”, “up” — or ask: “what’s on Friday?”';
+    preview.dataset.ready = String(!!(log || draft || answer || flight));
     submit.textContent = answer ? 'Ask' : 'Add';
   };
   input.addEventListener('input', () => { delete input.dataset.voice; update(); });
   form.addEventListener('submit', event => {
     event.preventDefault();
-    const answer = askHouse(input.value), log = answer ? null : parseBabyLog(input.value), draft = log || answer ? null : parseQuickAdd(input.value);
+    const { answer, log, flight, draft } = read();
     if (log) { if (ctx.logBaby(log) !== false) { input.value = ''; update(); } return; }
+    if (flight) { window.dispatchEvent(new CustomEvent('hh:flight-add', { detail:flight })); input.value = ''; update(); return; }
     // Asked out loud? Answer out loud too.
     if (answer) { showAnswer(answer, input.value.trim(), { say:input.dataset.voice === '1' }); input.value = ''; delete input.dataset.voice; update(); return; }
     if (!draft) { update(); input.focus(); return; }
@@ -241,6 +246,14 @@ function renderNowNext() {
       link:viewLink('frankie', `${esc(baby.name)} <strong>${esc(status)}</strong>`),
       detail:nap ? `<span${napTitle ? ` title="${esc(napTitle)}"` : ''}>${esc(nap)}</span>` : '', sub:esc(bottle) }));
   }
+  // The next flight, from a day and a half before it leaves until an hour after it lands.
+  const flight = (flights?.flights || []).find(r => r.status && (Date.parse(expectedOut(r.status)) - +now < 36 * 3600000) && !(flightPhase(r.status) === 'arrived' && +now - Date.parse(expectedIn(r.status)) > 3600000));
+  if (flight) {
+    const f = flight.status, leave = leaveBy(f, flights.settings), risk = flight.call?.risk, bad = f.cancelled || f.diverted || risk === 'high';
+    const leaveText = leave && Date.parse(leave.at) > +now - 3600000 && flightPhase(f) === 'scheduled' ? ` · leave by ${flightClock(leave.at, f.origin?.tz)}` : '';
+    parts.push(tile({ tone:bad ? 'flight-warn' : 'flight', icon:'✈️', link:`<button type="button" class="nn-link" data-nn-flight="${esc(flight.id)}"><strong>${esc(flightLabel(f.ident))}</strong> to ${esc(f.destination?.city || f.destination?.code || '')}</button>`,
+      detail:`${esc(flightHeadline(f))}${esc(leaveText)}`, sub:risk === 'some' || risk === 'high' ? esc(RISK_LABEL[risk]) : '' }));
+  }
   if (litter) parts.push(tile({ tone:'device', icon:'🐈', link:viewLink('devices', `<strong>${esc(litter.name)}</strong>`), detail:litter.full ? 'drawer full' : `drawer ${litter.drawer}% full` }));
   if (feeders) parts.push(tile({ tone:'device', icon:'🥣', link:viewLink('devices', `<strong>${esc(feeders.name)}</strong>`), detail:`${feeders.blocked ? 'outlet may be blocked' : 'food low'}${feeders.more ? ` · +${feeders.more} more` : ''}` }));
   const flags = forecast ? weatherFlags(events, forecast.days, now) : [];
@@ -278,8 +291,9 @@ export function initUpgrades(options) {
   ctx = options;
   initAsk(); initQuickAdd(); initPalette();
   $('nowNext').addEventListener('click', event => {
-    const target = event.target.closest('[data-nn-event],[data-nn-view]'); if (!target) return;
-    if (target.dataset.nnEvent) ctx.openEvent(target.dataset.nnEvent, target.dataset.nnOcc);
+    const target = event.target.closest('[data-nn-event],[data-nn-view],[data-nn-flight]'); if (!target) return;
+    if (target.dataset.nnFlight) { ctx.showView('today'); document.querySelector(`[data-flight="${target.dataset.nnFlight.replace(/[^a-z0-9-]/g, '')}"]`)?.scrollIntoView({ behavior:'smooth', block:'center' }); }
+    else if (target.dataset.nnEvent) ctx.openEvent(target.dataset.nnEvent, target.dataset.nnOcc);
     else ctx.showView(target.dataset.nnView);
   });
   window.addEventListener('hh:baby', event => { baby = event.detail; renderNowNext(); });

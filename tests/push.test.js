@@ -44,14 +44,14 @@ test('subscribing, choices, a test and turning off', async () => {
   assert.match((await push.handle('m1', { action:'key' })).publicKey, /^[A-Za-z0-9_-]{80,}$/);
   const again = (await push.handle('m1', { action:'key' })).publicKey;
   assert.equal(again, (await createPush({ db }).handle('m1', { action:'key' })).publicKey, 'one key pair, kept');
-  assert.deepEqual(await push.handle('m1', { action:'subscribe', subscription:sub(), prefs:{ bottle:false } }), { subscribed:true, prefs:{ bins:true, bath:true, bottle:false, nap:false } });
-  assert.deepEqual(await push.handle('m1', { action:'status', endpoint:sub().endpoint }), { subscribed:true, prefs:{ bins:true, bath:true, bottle:false, nap:false } });
+  assert.deepEqual(await push.handle('m1', { action:'subscribe', subscription:sub(), prefs:{ bottle:false } }), { subscribed:true, prefs:{ bins:true, bath:true, bottle:false, nap:false, flight:true } });
+  assert.deepEqual(await push.handle('m1', { action:'status', endpoint:sub().endpoint }), { subscribed:true, prefs:{ bins:true, bath:true, bottle:false, nap:false, flight:true } });
   await push.handle('m1', { action:'prefs', endpoint:sub().endpoint, prefs:{ bath:false } });
   assert.equal((await push.handle('m1', { action:'test', endpoint:sub().endpoint })).sent, true); assert.equal(sent[0][1].title, 'Reminders are on 🐾');
   assert.deepEqual(await push.handle('m1', { action:'unsubscribe', endpoint:sub().endpoint }), { subscribed:false });
   assert.deepEqual(await push.handle('m1', { action:'status', endpoint:sub().endpoint }), { subscribed:false });
   assert.throws(() => validSubscription({ endpoint:'http://insecure', keys:{ p256dh:'a', auth:'b' } }), /look wrong/);
-  assert.deepEqual(validPrefs({ bins:'yes', bath:false }), { bins:true, bath:false, bottle:true, nap:false }, 'nap reminders are opt-in');
+  assert.deepEqual(validPrefs({ bins:'yes', bath:false }), { bins:true, bath:false, bottle:true, nap:false, flight:true }, 'nap reminders are opt-in; flights are on');
   assert.equal(validPrefs({ nap:true }).nap, true);
   assert.ok(![...db.store.values()].some(v => JSON.stringify(v).includes('Frankie')), 'nothing about the baby is stored with a phone');
 });
@@ -69,6 +69,18 @@ test('the job sends each reminder once, only to phones that want it, and forgets
   await push.run({ now:at(29, 19, 12), load });
   assert.deepEqual(sent, ['https://push.example/1'], 'not twice');
   assert.equal(loads, 2);
+});
+
+test('flight alerts from flightWatch go once to phones that want flights', async () => {
+  const db = fakeDb(), sent = [];
+  const push = createPush({ db, send:async (s, payload) => { sent.push([s.endpoint, JSON.parse(payload)]); } });
+  await push.handle('m1', { action:'subscribe', subscription:sub(1) });
+  await push.handle('m2', { action:'subscribe', subscription:sub(2), prefs:{ flight:false } });
+  assert.equal(await push.notify([]), 0);
+  const alert = { kind:'flight', key:'flight:aa1234-2026-12-11:delay:30', title:'✈️ AA 1234 is running late', body:'Now leaving about 7:30 AM.', url:'/#flights' };
+  assert.equal(await push.notify([alert, { kind:'nope', key:'x', title:'y' }, null]), 1);
+  assert.deepEqual(sent.map(([endpoint, payload]) => [endpoint, payload.title, payload.tag]), [['https://push.example/1', '✈️ AA 1234 is running late', 'flight']]);
+  assert.equal(await push.notify([alert]), 0, 'not twice');
 });
 
 test('nap time soon: 15–30 minutes before the cats’ call, while she’s awake, once per wake-up', () => {

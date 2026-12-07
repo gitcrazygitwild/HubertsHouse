@@ -1,5 +1,5 @@
 // Phone reminders (Web Push): each phone that turns them on is saved in server-only
-// `privatePushSubscriptions` with its choices (bins, bath, bottle, nap). A job every 15 minutes
+// `privatePushSubscriptions` with its choices (bins, bath, bottle, nap, flight). A job every 15 minutes
 // works out what's due (dueReminders, pure) and sends each reminder once (`sent` keys).
 // The signing keys (VAPID) are made on first use and kept in server-only
 // `privateSettings/push`; no new Cloud permission or secret is needed.
@@ -11,9 +11,10 @@ import { isBathDay, cleanBathDays, DEFAULT_BATH_DAYS } from './shared/bath-days.
 import { bottleForecast, purrfectWindow, miaForecast, huckleberryPrediction, catsConsensus } from './shared/baby-model.js';
 
 export const PUSH_TZ = 'America/New_York';
-export const KINDS = ['bins', 'bath', 'bottle', 'nap'];
-// Nap reminders come several times a day, so a phone turns them on itself.
-const DEFAULT_ON = { bins:true, bath:true, bottle:true, nap:false };
+export const KINDS = ['bins', 'bath', 'bottle', 'nap', 'flight'];
+// Nap reminders come several times a day, so a phone turns them on itself. Flight alerts
+// (sent by flightWatch through notify) only come when a flight is tracked.
+const DEFAULT_ON = { bins:true, bath:true, bottle:true, nap:false, flight:true };
 const MIN = 60000;
 export class PushError extends Error { constructor(code, message) { super(message); this.code = code; } }
 const idFor = endpoint => createHash('sha256').update(String(endpoint)).digest('hex').slice(0, 40);
@@ -116,13 +117,8 @@ export function createPush({ db, send = (sub, payload, options) => webpush.sendN
     }
     throw new PushError('invalid-argument', 'Unknown reminders action.');
   }
-  // The 15-minute job. `load` gives the household settings and (only when a phone wants
-  // bottle reminders) Frankie's latest snapshot.
-  async function run({ now = new Date(), load }) {
-    const all = (await subs().get()).docs; if (!all.length) return { sent:0, phones:0 };
-    const wantBottle = all.some(d => { const prefs = validPrefs(d.data().prefs); return prefs.bottle || prefs.nap; }); // both need Frankie's snapshot
-    const { trash, bathDays, snapshot } = await load({ wantBottle });
-    const due = dueReminders({ now, trash, bathDays, snapshot });
+  // Sends each reminder once to every phone that wants its kind (the `sent` keys).
+  async function sendAll(all, due) {
     let sent = 0;
     for (const doc of all) {
       const data = doc.data(), prefs = validPrefs(data.prefs), already = new Set(data.sent || []);
@@ -131,9 +127,25 @@ export function createPush({ db, send = (sub, payload, options) => webpush.sendN
         if (!(await deliver(doc.ref, data, { title:reminder.title, body:reminder.body, tag:reminder.kind, url:reminder.url }).catch(() => false))) continue;
         already.add(reminder.key); sent++;
       }
-      if (mine.length) await doc.ref.update({ sent:[...already].slice(-30) }).catch(() => {});
+      if (mine.length) await doc.ref.update({ sent:[...already].slice(-40) }).catch(() => {});
     }
-    return { sent, phones:all.length, due:due.map(r => r.kind) };
+    return sent;
   }
-  return { handle, run, vapid };
+  // The 15-minute job. `load` gives the household settings and (only when a phone wants
+  // bottle reminders) Frankie's latest snapshot.
+  async function run({ now = new Date(), load }) {
+    const all = (await subs().get()).docs; if (!all.length) return { sent:0, phones:0 };
+    const wantBottle = all.some(d => { const prefs = validPrefs(d.data().prefs); return prefs.bottle || prefs.nap; }); // both need Frankie's snapshot
+    const { trash, bathDays, snapshot } = await load({ wantBottle });
+    const due = dueReminders({ now, trash, bathDays, snapshot });
+    return { sent:await sendAll(all, due), phones:all.length, due:due.map(r => r.kind) };
+  }
+  // Reminders worked out elsewhere (flight alerts from flightWatch), sent now.
+  async function notify(reminders = []) {
+    const due = reminders.filter(r => r && KINDS.includes(r.kind) && typeof r.key === 'string' && r.title);
+    if (!due.length) return 0;
+    const all = (await subs().get()).docs; if (!all.length) return 0;
+    return sendAll(all, due);
+  }
+  return { handle, run, notify, vapid };
 }

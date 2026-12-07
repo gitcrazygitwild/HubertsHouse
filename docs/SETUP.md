@@ -268,3 +268,60 @@ How it works:
 Where it shows up:
 - **Devices page:** food low, outlet blocked, battery, today's portions and meals, and **Feed now** (1–4 portions).
 - **Now & Next:** a note when food is low or the outlet is blocked.
+
+## 10. Flights (optional)
+
+What it does:
+- **Today → Flights:** each tracked flight, with its status, gate, and when to leave for the airport. Also our own call on whether it'll be late, and why.
+- **Now & Next:** a tile from a day and a half before takeoff until an hour after landing.
+- **Calendar:** flight numbers in plans (for example "AA 1234" or "Delta 88") get a **Track** button, on Today and in the plan's details. Nothing is tracked until someone taps it.
+- **Quick add and ⌘K:** "track AA 1234 Fri" also starts tracking.
+- **Ask the house:** "when is our flight?" answers from what's tracked.
+- **Phone reminders:** sent for flights you track (the ✈️ Flights choice under Reminders, on by default):
+  - delays of 15 minutes or more, and back on time;
+  - gate changes;
+  - cancellations and diversions;
+  - our call turning to high risk;
+  - landings, with the bag carousel;
+  - "leave for the airport" 15–30 minutes before the leave-by time.
+
+Connect FlightAware:
+1. Make a FlightAware account and open **AeroAPI**. Choose the **Personal** tier. It's for personal, non-commercial use and comes with a small free monthly credit.
+2. Under **API Keys**, create a key.
+3. In the app, open **Settings → Flights**, paste the key and save.
+   - The key is checked with one test lookup.
+   - It's stored encrypted (the `CREDENTIAL_ENCRYPTION_KEY` secret) in server-only `privateFlightSettings/home`, and is never logged.
+
+Settings:
+- **Home airport:** default RIC. The leave-by time only applies to flights from it.
+- **Drive** (default 25 min) and **time at the airport** (default 90 min) set the leave-by time.
+- **Monthly lookup cap** (default 400):
+  - Every AeroAPI request counts against it, before it's made.
+  - At the cap, flights stop updating until next month or until it's raised.
+  - A flight typically uses about 30–45 lookups. Check FlightAware's pricing page for current per-lookup costs.
+
+How it looks things up:
+- `flightWatch` runs every 15 minutes (`functions/flights.js`). It looks again only at flights that are due (`nextCheck` in `flight-model.js`):
+
+  | Before takeoff | Looks every |
+  |---|---|
+  | More than 2 days | Nothing yet (AeroAPI lists flights about two days ahead) |
+  | 1–2 days | 12 hours |
+  | 6–24 hours | 3 hours |
+  | 2–6 hours | 30 minutes |
+  | Last 2 hours | 15 minutes |
+  | In the air | 45 minutes, then 15 near landing |
+
+  It stops after the flight arrives or is cancelled.
+- In the last 5 hours it also looks up the flight bringing your plane (`inbound_fa_flight_id`). That arrival plus a turnaround (30 min regional, 40 narrow-body, 60 wide-body) gives the earliest it can leave.
+- The free sources need no key:
+  - **FAA airport status** (`nasstatus.faa.gov/api/airport-events`) for ground stops, ground delays, departure/arrival delays and closures, within 8 hours of takeoff;
+  - **airport forecasts** (TAFs from `aviationweather.gov`) at both ends, within about 30 hours.
+- Each call is saved on the flight. Once it leaves, the last call made an hour or more before is scored: "within 15 minutes" counts as a hit. Today shows the running record.
+- Finished flights are deleted after 120 days.
+
+Data and permissions:
+- `flights/{id}` (id like `aa1234-2026-12-11`): members can read; only the server writes.
+- `privateFlightSettings/home`: server only.
+- No new Cloud permission or secret is needed.
+- The AeroAPI, FAA and forecast parsing was written defensively without live access from CI. If a field looks wrong, compare it with a real response before changing the model.
