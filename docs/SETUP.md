@@ -335,6 +335,11 @@ What it does:
   - resume the schedule after a change, or keep a temperature until you change it.
 - **Now & Next:** a 🌡️ tile when a thermostat is offline, or the house is below 60°F or above 85°F.
 - **Ask the house:** "how warm is it inside?" or "is the heat on?" answers from the last reading.
+- **Schedule** (each thermostat's **Set a schedule** / **Edit schedule** button): warmer by day, cooler at night. Up to 6 times a day, each for every day, weekdays or weekends, with a heating and a cooling temperature.
+  - At each time, the server sets the thermostat and holds it there until the next time (a permanent hold), so the thermostat's own program is paused while it's on. A change by hand lasts until the next time.
+  - It uses whichever temperature fits the mode (heat, cool, or both in auto), and waits while the system is off.
+  - Turning it off puts the thermostat back on its own program.
+  - The `thermostatWatch` job runs every 5 minutes in Richmond time. It sends a time to TCC once, when it comes round, and reads one document otherwise. A change that fails (an offline thermostat, say) gets four tries, at least 10 minutes apart, and the card says what went wrong. It stops entirely while TCC needs reconnecting, and reconnecting sends the current time again.
 
 Connect it:
 1. Use the account from the **Total Connect Comfort** app (`mytotalconnectcomfort.com`). Newer thermostats set up in the **Honeywell Home** app (T5, T6, T9, Lyric) use a different system and won't show up.
@@ -346,5 +351,5 @@ How it works (`functions/thermostat.js`, the `thermostat` callable):
 - Readings are cached for 2 minutes, so both phones share one lookup. Devices refreshes every 3 minutes while it's open.
 - To avoid locking the TCC account, it signs in again at most once per request, never within 3 minutes of the last sign-in, and stops trying altogether when TCC rejects the password. Settings then asks you to connect again.
 - Only the names of TCC's fields are logged (as "TCC fields"), never the values, the email or the password.
-- `privateThermostat/home`: server only. No new Cloud permission or secret is needed.
+- `privateThermostat/home` and `privateThermostat/schedule` (the schedule and how each time went): server only. No new Cloud permission or secret is needed.
 - It was written without live access to TCC from CI. If a reading looks wrong, compare it with a real `CheckDataSession` response before changing `readThermostat`.

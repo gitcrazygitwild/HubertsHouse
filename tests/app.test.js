@@ -87,6 +87,7 @@ async function fixture(options = {}) {
   await module('sky.js',['skyState','skyArt']);
   await module('flight-model.js',[]);
   await module('flight-spot.js',[]);
+  await module('thermostat-schedule.js',[]);
   await module('thermostat-view.js',['degrees','clock12','stepFor','MODE_LABEL','doingText','holdText','thermostatSentence','thermostatAlert','thermostatHTML','thermostatSettingsHTML','sampleThermostats'],'const esc=escapeHTML;');
   await module('ask.js',['answerQuestion','isQuestion','daysAsked','SAMPLE_QUESTIONS']);
   await module('upgrades.js',['initUpgrades'],'const esc=escapeHTML;');
@@ -542,7 +543,8 @@ test('Thermostat in the preview: the reading, −/＋ that waits for the taps to
   assert.equal(panel.querySelectorAll('.tstat').length,2);
   assert.equal(doc.querySelector('#view-devices .devices-card').nextElementSibling.classList.contains('thermostat-card'),true,'right after the app tiles');
   assert.match(card('1001').textContent,/Downstairs.*42% humidity.*Heating to 70°.*69°inside.*Heat to−70°＋.*Following the schedule/s);
-  assert.match(card('1002').textContent,/Holding until 10:00 PM, then back to the schedule/);
+  assert.match(card('1002').querySelector('.tstat-plan').textContent,/📅 On your schedule\. Next: 6[58]° (tomorrow )?at (7:00 AM|10:00 PM)\..*Edit schedule/s,'Upstairs is on our schedule');
+  assert.equal(card('1002').querySelector('[data-tstat-hold]'),null,'so its own hold buttons step aside');
   assert.equal(card('1001').querySelector('[data-tstat-mode="heat"]').getAttribute('aria-pressed'),'true');
   assert.equal(card('1001').querySelector('[data-tstat-mode="emheat"]'),null,'emergency heat stays out of the way');
   // Three taps show at once; one change goes when they stop.
@@ -555,7 +557,7 @@ test('Thermostat in the preview: the reading, −/＋ that waits for the taps to
   card('1002').querySelector('[data-tstat-mode="auto"]').click();
   assert.equal(card('1002').querySelectorAll('.tstat-set').length,2,'auto shows heat and cool');
   card('1002').querySelector('[data-tstat-mode="off"]').click();
-  assert.match(card('1002').textContent,/System off.*The heating and cooling are off/s);
+  assert.match(card('1002').textContent,/System off.*The heating and cooling are off.*Your schedule waits while the system is off/s);
   card('1002').querySelector('[data-tstat-fan="on"]').click();
   assert.equal(card('1002').querySelector('[data-tstat-fan="on"]').getAttribute('aria-pressed'),'true');
   assert.match(doc.getElementById('thermostatSettingsPanel').textContent,/Connected.*Devices page/s);
@@ -570,6 +572,39 @@ test('Thermostat in the preview: the reading, −/＋ that waits for the taps to
   assert.match(w.thermostatHTML({ connected:false }),/data-open-setting="thermostatSettings"/);
   assert.match(w.thermostatHTML({ connected:true, thermostats:[] }),/Honeywell Home app/);
   assert.match(w.thermostatSettingsHTML({ connected:true, needsReconnect:true }),/signed this house out.*thermostatForm/s);
+  assert.deepEqual(errors,[]);
+});
+test('Thermostat schedule in the preview: the window, adding and removing times, its checks, saving sets the time in force, off goes back to its program', async t => {
+  const {dom,w,doc,errors}=await fixture(); t.after(() => dom.window.close());
+  doc.querySelector('[data-view="devices"]').click(); await settle();
+  const panel=doc.getElementById('thermostatPanel'), card=id => panel.querySelector(`[data-tstat="${id}"]`), dialog=doc.getElementById('tstatPlanDialog');
+  const rows=() => [...dialog.querySelectorAll('[data-plan-row]')], form=doc.getElementById('tstatPlanForm'), error=doc.getElementById('tstatPlanError');
+  const submit=async () => { form.dispatchEvent(new w.Event('submit',{cancelable:true})); await settle(); };
+  assert.match(card('1001').querySelector('.tstat-plan').textContent,/Warmer by day, cooler at night.*Set a schedule/s);
+  card('1001').querySelector('[data-tstat-plan]').click();
+  assert.ok(dialog.open); assert.equal(doc.getElementById('tstatPlanTitle').textContent,'Downstairs'); assert.equal(doc.getElementById('tstatPlanOn').checked,true);
+  assert.deepEqual(rows().map(r => ['at','days','heat','cool'].map(n => r.querySelector(`[name=${n}]`).value)),[['07:00','all','70','76'],['22:00','all','66','72']],'starts from 7 AM and 10 PM');
+  dialog.querySelector('[data-tstat-plan-add]').click();
+  assert.equal(rows().length,3); assert.equal(rows()[2].querySelector('[name=heat]').value,'66','a new time starts from the last one');
+  await submit(); assert.match(error.textContent,/Choose a time for each change/); assert.ok(dialog.open);
+  rows()[2].querySelector('[name=at]').value='22:00';
+  await submit(); assert.match(error.textContent,/two changes at 10:00 PM/);
+  rows()[2].querySelector('[data-tstat-plan-remove]').click(); assert.equal(rows().length,2);
+  rows()[1].querySelector('[name=heat]').value='64';
+  await submit();
+  assert.ok(!dialog.open);
+  assert.match(doc.getElementById('notice').textContent,/^Downstairs: schedule saved\. Next: (64° at 10:00 PM|70° (tomorrow )?at 7:00 AM)\. \(preview\)$/);
+  assert.match(card('1001').querySelector('.tstat-plan').textContent,/On your schedule\. Next:.*Edit schedule/s);
+  assert.equal(card('1001').querySelector('[data-tstat-hold]'),null,'its own hold buttons step aside');
+  assert.match(card('1001').querySelector('.tstat-heat strong').textContent,/^(70|64)°$/,'the time in force now');
+  card('1001').querySelector('[data-tstat-plan]').click();
+  assert.equal(rows()[1].querySelector('[name=heat]').value,'64','it opens with what was saved');
+  doc.getElementById('tstatPlanOn').checked=false; await submit();
+  assert.match(doc.getElementById('notice').textContent,/^Downstairs is back on its own program\. \(preview\)$/);
+  assert.match(card('1001').textContent,/Following the schedule/); assert.match(card('1001').querySelector('.tstat-plan').textContent,/Set a schedule/);
+  dialog.querySelector('[data-tstat-plan-close]')?.click();
+  const sample=w.sampleThermostats();
+  assert.match(w.thermostatHTML(sample,{ schedule:{ 1001:{ on:true, periods:w.defaultPeriods(), problem:'Downstairs is offline. Check its Wi-Fi.' } } }),/has-problem.*⚠️ Downstairs is offline/s,'a change that didn’t go through shows on the card');
   assert.deepEqual(errors,[]);
 });
 test('birthdays from Contacts show on Today and in Settings, and the calendar switch hides them', async t => {

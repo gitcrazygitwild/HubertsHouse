@@ -437,14 +437,21 @@ export const petLibro = endpoint(async (uid, input = {}) => {
 
 // Honeywell thermostats through Total Connect Comfort (unofficial; functions/thermostat.js).
 // The TCC email and password are kept encrypted to sign in again when TCC ends the session.
-const thermostatService = createThermostat({ db, key:() => encryptionKey.value(), encrypt:encryptCredential, decrypt:decryptCredential, log:(message, data) => info(message, data) });
+const thermostatService = createThermostat({ db, key:() => encryptionKey.value(), encrypt:encryptCredential, decrypt:decryptCredential, log:(message, data) => info(message, data), timeZone:HOUSE_TZ });
 export const thermostat = endpoint(async (uid, input = {}) => {
   if (input.action === 'status') return thermostatService.status();
   if (input.action === 'connect') return thermostatService.connect(uid, { email:input.email, password:input.password });
   if (input.action === 'disconnect') return thermostatService.disconnect();
   if (input.action === 'snapshot') return thermostatService.snapshot({ force:input.force === true });
   if (input.action === 'change') return thermostatService.change(input.deviceId, input.change);
+  if (input.action === 'saveSchedule') return thermostatService.saveSchedule(uid, input.deviceId, input.schedule);
   throw new ThermostatError('invalid-argument', 'Choose a thermostat action.');
+});
+// The household's own thermostat schedule: each time is sent once, when it comes round.
+// With no schedule on, this reads one document.
+export const thermostatWatch = onSchedule({ schedule:'*/5 * * * *', timeZone:HOUSE_TZ, region:'us-central1', secrets:[encryptionKey], timeoutSeconds:120, memory:'256MiB', cpu:'gcf_gen1', maxInstances:1, retryCount:0 }, async () => {
+  const result = await thermostatService.watch().catch(error => { warn('Thermostat schedule failed', { code:error?.code || null }); return null; });
+  if (result?.applied || result?.failed) info('Thermostat schedule', result);
 });
 
 // Publix weekly BOGOs for the Meals tab (unofficial; functions/publix.js). Public ad
