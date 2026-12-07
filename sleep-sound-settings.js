@@ -36,7 +36,7 @@ export function nowPlayingText(state, seen = null, now = Date.now()) {
 export function sleepSoundHTML(s, { demo:preview = false, canListen = false, listening:on = false, busy:wait = false } = {}) {
   if (!s) return '<p class="tiny muted">Checking the speakers…</p>';
   if (!s.speakers) return needsSonos(s.problem)
-    ? '<p class="tiny">Connect Sonos first, under <a href="#settingsDevices" data-hush-jump="devicesSettings">Philips Hue and Sonos</a>. Then this card lists your speakers.</p>'
+    ? '<p class="tiny">Connect Sonos first, under <a href="#settings" data-open-setting="devicesSettings">Philips Hue and Sonos</a>. Then this card lists your speakers.</p>'
     : `<p class="tiny">Sonos didn’t answer: ${esc(s.problem || 'try again shortly.')}</p><button type="button" class="btn" data-hush="reload">Try again</button>`;
   const off = wait ? ' disabled' : '', all = !s.settings.players, chosen = new Set(s.settings.players || []);
   return `<div class="hush-now${s.state.playing ? ' is-playing' : ''}"><span class="hush-dot" aria-hidden="true"></span><span class="hush-status" role="status">${esc(nowPlayingText(s.state, s.seen))}</span>
@@ -138,8 +138,7 @@ export function initSleepSound(app, { demo:preview = false } = {}) {
   demo = preview; call = !demo && app ? httpsCallable(getFunctions(app, config.functionsRegion), 'sleepSoundControl', { timeout:60000 }) : null;
   const root = $('sleepSoundPanel');
   root?.addEventListener('click', event => {
-    const jump = event.target.closest('[data-hush-jump]');
-    if (jump) { event.preventDefault(); $(jump.dataset.hushJump)?.scrollIntoView?.({ behavior:'smooth', block:'start' }); return; }
+    if (event.target.closest('[data-open-setting]')) return; // settings-search.js jumps to the card
     const button = event.target.closest('[data-hush]'); if (!button) return;
     if (button.dataset.hush === 'reload') loadStatus();
     else if (button.dataset.hush === 'listen') listen();

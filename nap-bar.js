@@ -36,7 +36,7 @@ export function initNapBar(root, { getRange, setRange, now = () => Date.now() })
     if (!drag) {
       win = napWindow(start, end, now());
       let marks = '';
-      for (let t = Math.ceil(win.from / HOUR) * HOUR; t <= win.to; t += HOUR) marks += `<span style="left:${pct(t)}%">${label(new Date(t).getHours())}</span>`;
+      for (let t = Math.ceil(win.from / HOUR) * HOUR; t <= win.to; t += HOUR) if (pct(t) <= 92) marks += `<span style="left:${pct(t)}%">${label(new Date(t).getHours())}</span>`; // the last hour would sit on “now”
       ticks.innerHTML = `${marks}<span class="nap-now" style="left:100%">now</span>`;
     }
     const a = Math.max(0, pct(start)), b = Math.min(100, pct(end));

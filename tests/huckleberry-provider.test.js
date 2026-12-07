@@ -185,6 +185,18 @@ test('simultaneous retries create only one interval and concurrent sleep starts 
   await assert.rejects(writeHuckleberry(sleep,'child',{kind:'sleep-start',start,requestId:randomUUID()},'America/New_York',now),error=>error.code==='failed-precondition');
   assert.equal(sleep.docs.get('sleep/child').timer.uuid,'started-in-app'); assert.equal(sleep.docs.size,1);
 });
+test('finishing a timer from the window can correct when she fell asleep and woke', async () => {
+  const client = memory({'sleep/child':{timer:{active:true,uuid:'original',timerStartTime:Date.parse(start),paused:true,timerEndTime:now-60000},prefs:{}}});
+  const fell = new Date(Date.parse(start) - 900000).toISOString(), woke = new Date(now - 600000).toISOString();
+  await writeHuckleberry(client,'child',{kind:'sleep-stop',start:woke,sleepStart:fell,expectedStart:start,timerId:'original',requestId:randomUUID()},'America/New_York',now);
+  const interval = [...client.docs].find(([path]) => path.includes('/intervals/'))[1];
+  assert.equal(interval.start, Date.parse(fell) / 1000); assert.equal(interval.duration, (Date.parse(woke) - Date.parse(fell)) / 1000, 'the chosen times win, even over a paused end');
+  assert.equal(client.docs.get('sleep/child').timer.active, false);
+  for (const sleepStart of [woke, new Date(now).toISOString(), new Date(now - 49 * 3600000).toISOString(), 'soon']) {
+    assert.throws(() => validateBabyWrite({kind:'sleep-stop',start:woke,sleepStart,requestId:randomUUID()}, now), error => error.code === 'invalid-argument', sleepStart);
+  }
+  assert.equal(validateBabyWrite({kind:'sleep-stop',start:woke,requestId:randomUUID()}, now).sleepStart, null, 'without it, the timer’s own start is used');
+});
 test('a timer replaced during a sleep stop is left running with no orphaned sleep interval', async () => {
   const client = memory({'sleep/child':{timer:{active:true,uuid:'original',timerStartTime:Date.parse(start)},prefs:{other:'keep'}}});
   client.beforeCommit = () => client.edit('sleep/child',{timer:{active:true,uuid:'replacement',timerStartTime:now-600000}});

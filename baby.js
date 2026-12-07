@@ -264,7 +264,7 @@ async function refresh(force = false) {
 }
 function demoWrite(entry) {
   if (entry.kind === 'sleep-start') snapshot.timer = {active:true,start:entry.start,uuid:entry.requestId};
-  if (entry.kind === 'sleep-stop') { snapshot.sleeps.push({start:snapshot.timer.start,end:entry.start}); snapshot.timer = {active:false}; }
+  if (entry.kind === 'sleep-stop') { snapshot.sleeps.push({start:entry.sleepStart || snapshot.timer.start,end:entry.start}); snapshot.timer = {active:false}; }
   if (entry.kind === 'sleep-log') { snapshot.sleeps.push({start:entry.start,end:entry.end}); snapshot.sleeps.sort((a,b) => Date.parse(a.start) - Date.parse(b.start)); }
   if (entry.kind === 'bottle') { snapshot.lastBottle = {time:entry.start,amount:entry.amount,units:entry.units,type:entry.bottleType}; snapshot.bottles.push({start:entry.start,amount:entry.amount,units:entry.units,type:entry.bottleType}); snapshot.bottles.sort((a,b) => Date.parse(a.start) - Date.parse(b.start)); }
   if (entry.kind === 'diaper') snapshot.lastDiaper = {time:entry.start,mode:entry.mode};
@@ -285,6 +285,8 @@ async function toggleSleep(at = null, want = null) {
   try { await write(pendingTimer,connection.selected); pendingTimer = null; showNotice(demo ? 'Sample sleep updated.' : kind === 'sleep-start' ? 'Sleep started in Huckleberry.' : 'Sleep saved in Huckleberry.'); await refresh(true); return true; }
   catch (e) { error = message(e); return false; } finally { busy = false; home(); }
 }
+// The sleep button: starting is one tap; finishing opens the window to check when she fell asleep and woke.
+function sleepButton() { return snapshot?.timer?.active ? sheet.open('sleep-stop') : toggleSleep(); }
 // Quick add / ⌘K: a parsed Frankie log opens the prefilled window (timers act directly).
 export function logBabyFromText(log) {
   if (!snapshot) { showView('settings'); showNotice('Connect Huckleberry in Settings to log for Frankie.'); return false; }
@@ -322,7 +324,7 @@ const ctx = {
   get demo() { return demo; }, get connection() { return connection; }, get wakeCall() { return wakeCall; }, get predictionStore() { return predictionStore; },
   get busy() { return busy; }, set busy(value) { busy = value; },
   resetAttempts() { lastAttempt = 0; },
-  zone, time, ago, inputTime, message, showNotice, showView, call, home, refresh, write, toggleSleep,
+  zone, time, ago, inputTime, message, showNotice, showView, call, home, refresh, write, toggleSleep, sleepButton,
   openLog:(...args) => sheet.open(...args), changeLog:(...args) => recent.change(...args), loadLogs:() => recent.load()
 };
 export async function initHuckleberry(app, options = {}) {
@@ -345,7 +347,7 @@ export async function initHuckleberry(app, options = {}) {
   $('babySettings').addEventListener('click', () => { showView('settings'); $('huckleberrySettings').scrollIntoView?.({behavior:'smooth',block:'start'}); });
   $('babyRefresh').addEventListener('click', async () => { if (busy) return; busy = true; home(); try { await refresh(true); } finally { busy = false; home(); } });
   document.querySelectorAll('[data-baby-log]').forEach(button => button.addEventListener('click', () => sheet.open(button.dataset.babyLog)));
-  $('babySleep').addEventListener('click', () => toggleSleep());
+  $('babySleep').addEventListener('click', () => sleepButton());
   $('babyNight').addEventListener('click', night.open);
   sheet.init();
   settings();

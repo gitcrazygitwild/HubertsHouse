@@ -46,6 +46,7 @@ async function fixture(options = {}) {
   if(options.failItemAddMany){const original=w.demoStore;w.demoStore=()=>({...original(),addMany:async()=>{throw new Error('Could not save this list. Try again.');}});}
   await module('checklists.js',['checklistKey','eventChecklistKey','eventChecklistGroups']);
   await module('monitor-mode.js',['initMonitor']);
+  await module('settings-search.js',[]);
   await module('household.js',['initHousehold','updateHouseholdEvents','showNotice','showView','householdItems','addHouseholdItems'],'const esc=escapeHTML;');
   await module('cloud-calendar.js',['initCloudCalendar','setCloudRange','refreshCloud','saveCloudEvent','saveCloudAssignment','deleteCloudEvent'],'const esc=escapeHTML;');
   await module('baby-history.js',['toOunces','localDay','dayStart','dayKeys','sleepKind','dayStory','dayStoryText','nightLine','clockAt','DEFAULT_NIGHT_LINE','dailySleep','dailyBottles', 'dailyPumps','timelineRows','babySummary']);
@@ -160,7 +161,17 @@ test('sample baby logs support bottles, diapers and sleep without calling a conn
   doc.querySelector('[data-baby-log="diaper"]').click(); doc.getElementById('babyLogDiaper').value='poo'; doc.getElementById('babyLogForm').dispatchEvent(new w.Event('submit',{cancelable:true})); await settle();
   assert.match(doc.getElementById('babyStats').textContent,/Dirty/);
   doc.getElementById('babySleep').click(); await settle(); assert.match(doc.getElementById('babySleep').textContent,/Finish sleep/); assert.match(doc.getElementById('babyPredictions').textContent,/🎩 \d{1,2}:\d\d [AP]M.*Out of the hat.*not in the competition/s, 'SweetSpot is quiet while she sleeps, so Mack pulls one from the hat');
-  doc.getElementById('babySleep').click(); await settle(); assert.match(doc.getElementById('babySleep').textContent,/Start sleep/);
+  // Finishing opens the window: when the timer began, woke now; both can be changed before saving.
+  doc.getElementById('babySleep').click(); await settle();
+  const dialog=doc.getElementById('babyLogDialog'), save=doc.getElementById('babyLogSave');
+  assert.equal(dialog.open,true); assert.equal(doc.getElementById('babyLogTitle').textContent,'Finish sleep'); assert.equal(doc.getElementById('babyLogNotesWrap').hidden,true);
+  assert.equal(doc.querySelector('[data-log-fields="sleep-log"]').hidden,false,'the nap timeline is shown');
+  doc.querySelector('#babyLogLengths [data-length="45"]').click(); assert.equal(save.textContent,'Finish 45m sleep');
+  doc.querySelector('[data-time-chips="babyLogEnd"] [data-ago="10"]').click(); assert.equal(save.textContent,'Finish 35m sleep','an earlier wake-up keeps when she fell asleep');
+  doc.getElementById('babyLogForm').dispatchEvent(new w.Event('submit',{cancelable:true})); await settle();
+  assert.equal(dialog.open,false); assert.match(doc.getElementById('babySleep').textContent,/Start sleep/);
+  const woke=new Date(Date.now()-10*60000).toLocaleTimeString([],{hour:'numeric',minute:'2-digit'});
+  assert.match(doc.getElementById('babyStats').textContent,new RegExp(`Awake since ${woke.replace(/\s/g,'\\s')}`));
   assert.deepEqual(errors,[]);
 });
 test('clicking a read-only iCloud event opens editable household assignments while protecting Apple fields', async t => {
@@ -986,6 +997,38 @@ test('Flights in preview: the Today card, Now & Next, quick add, an event’s de
   w.dispatchEvent(new w.CustomEvent('hh:details',{detail:null})); assert.equal(details.hidden,true);
   const settings=doc.getElementById('flightSettingsPanel');
   assert.match(settings.textContent,/FlightAware key goes here/); assert.equal(settings.querySelector('[data-flight-setting="homeAirport"]').value,'RIC');
+  assert.deepEqual(errors,[]);
+});
+
+test('Settings search narrows the cards, and ⌘K or a link opens Settings at one card', async t => {
+  const {dom,w,doc,errors}=await fixture(); t.after(() => dom.window.close());
+  const view=doc.getElementById('view-settings'), input=doc.getElementById('settingsSearch'), count=doc.getElementById('settingsSearchCount'), empty=doc.getElementById('settingsEmpty');
+  const shown=() => [...view.querySelectorAll('.settings-card')].filter(c => !c.classList.contains('is-filtered-out')).map(c => c.id);
+  const type=text => { input.value=text; input.dispatchEvent(new w.Event('input',{bubbles:true})); };
+  doc.querySelector('[data-view="settings"]').click();
+  type('dark mode'); assert.deepEqual(shown(),['appearanceSettings']); assert.equal(count.textContent,'1 match');
+  assert.ok(doc.getElementById('settingsFrankie').classList.contains('is-filtered-out'),'groups with no matches hide');
+  assert.ok(view.querySelector('[data-settings-jump="settingsFrankie"]').classList.contains('is-filtered-out'),'and so do their chips');
+  assert.equal(doc.getElementById('settingsApp').classList.contains('is-filtered-out'),false);
+  type('flights'); assert.deepEqual(shown(),['flightSettings','remindersSettings']); assert.equal(count.textContent,'2 matches');
+  type('kayak'); assert.deepEqual(shown(),[]); assert.equal(empty.hidden,false); assert.match(empty.textContent,/No settings match “kayak”/);
+  input.dispatchEvent(new w.KeyboardEvent('keydown',{key:'Escape',bubbles:true}));
+  assert.equal(input.value,''); assert.equal(shown().length,18); assert.equal(empty.hidden,true); assert.equal(count.textContent,'');
+  // ⌘K finds a setting from any page and opens Settings at that card.
+  doc.querySelector('[data-view="today"]').click(); type('white');
+  doc.dispatchEvent(new w.KeyboardEvent('keydown',{key:'k',ctrlKey:true,bubbles:true}));
+  const palette=doc.getElementById('paletteInput'); palette.value='white noise'; palette.dispatchEvent(new w.Event('input'));
+  const pick=[...doc.querySelectorAll('#paletteList [data-index]')].find(li => /Sleep sound on the Sonos/.test(li.textContent)); assert.ok(pick,'the Hush card is offered');
+  pick.click(); await settle(); await new Promise(r => w.requestAnimationFrame(r));
+  assert.equal(w.location.hash,'#settings'); assert.equal(input.value,'','opening a card clears the search'); assert.equal(shown().length,18);
+  assert.ok(doc.getElementById('sleepSoundSettings').classList.contains('is-found'));
+  // Any data-open-setting link does the same.
+  doc.querySelector('[data-view="today"]').click();
+  const link=doc.createElement('button'); link.dataset.openSetting='flightSettings'; doc.body.append(link); link.click(); await new Promise(r => w.requestAnimationFrame(r));
+  assert.equal(w.location.hash,'#settings'); assert.ok(doc.getElementById('flightSettings').classList.contains('is-found'));
+  // “/” jumps to the search box while Settings is open.
+  doc.activeElement?.blur();
+  doc.body.dispatchEvent(new w.KeyboardEvent('keydown',{key:'/',bubbles:true})); assert.equal(doc.activeElement,input);
   assert.deepEqual(errors,[]);
 });
 

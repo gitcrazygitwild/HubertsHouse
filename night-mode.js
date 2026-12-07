@@ -17,7 +17,7 @@ function nightPanel() {
   panel.addEventListener('click', e => {
     const action = e.target.closest('[data-night]')?.dataset.night;
     if (action === 'close') closeNight();
-    else if (action === 'sleep') ctx.toggleSleep();
+    else if (action === 'sleep') ctx.sleepButton();
     else if (action === 'bottle' || action === 'diaper') ctx.openLog(action);
   });
   panel.addEventListener('keydown', e => { if (e.key === 'Escape' && !$('babyLogDialog').open) closeNight(); });

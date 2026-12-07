@@ -48,6 +48,8 @@ function problemText(record) {
   return { 'no-key':'Waiting for a FlightAware key (Settings → Flights).', 'bad-key':'FlightAware turned down the key. Check it in Settings → Flights.', cap:'This month’s FlightAware lookups are used up (Settings → Flights).',
     'not-found':`FlightAware doesn’t list ${flightLabel(record.ident)} on ${dateLabel(record.date)} yet. If a partner airline flies it, track its own flight number.`, unavailable:'FlightAware didn’t answer last time. Trying again shortly.' }[record.problem] || 'Looking it up…';
 }
+// The problem, with a link to Settings → Flights when that's where it gets fixed.
+const problemHTML = record => `${esc(problemText(record))}${['no-key', 'bad-key', 'cap'].includes(record.problem) ? ` <button type="button" class="text-link" data-open-setting="flightSettings">Open Flights settings</button>` : ''}`;
 const airportLine = (a, gate, terminal) => [a?.city || a?.name, terminal ? `Terminal ${terminal}` : '', gate ? `Gate ${gate}` : ''].filter(Boolean).map(esc).join(' · ');
 function timeRow(label, part, tz) {
   if (!part || !(part.scheduled || part.estimated || part.actual)) return '';
@@ -58,7 +60,7 @@ function timeRow(label, part, tz) {
 export function flightCardHTML(record, { settings = FLIGHT_SETTINGS, now = new Date(), busy:working = false } = {}) {
   const f = record.status, id = esc(record.id), label = esc(flightLabel(record.ident)), airline = esc(f?.airline || AIRLINES[record.ident.slice(0, 2)]?.[0] || '');
   if (!f) return `<article class="flight" data-flight="${id}" data-tone="plain"><header class="flight-head"><div class="flight-name"><strong>✈️ ${label}</strong><span>${airline}${record.label ? ` · ${esc(record.label)}` : ''}</span></div><span class="flight-badge">${esc(dateLabel(record.date))}</span></header>
-    <p class="flight-note">${esc(problemText(record))}</p><div class="flight-actions"><button type="button" class="btn" data-flight-remove="${id}"${working ? ' disabled' : ''}>Stop tracking</button></div></article>`;
+    <p class="flight-note">${problemHTML(record)}</p><div class="flight-actions"><button type="button" class="btn" data-flight-remove="${id}"${working ? ' disabled' : ''}>Stop tracking</button></div></article>`;
   const phase = flightPhase(f), tz = f.origin?.tz, dtz = f.destination?.tz, leave = leaveBy(f, settings), c = record.call, t = tone(record);
   const progress = phase === 'in-air' && Number.isFinite(f.progress) ? Math.max(4, Math.min(96, f.progress)) : phase === 'arrived' || phase === 'landed' ? 100 : 0;
   const callLine = c && c.risk !== 'final' && c.risk !== 'cancelled' ? `<div class="flight-call is-${esc(c.risk)}"><strong>Our call: ${esc(RISK_LABEL[c.risk] || '')}${c.minutes >= 10 && c.minutes > airlineDelay(f) + 5 ? ` · likely ~${esc(late(c.minutes))} late` : ''}</strong>
@@ -79,14 +81,14 @@ export function flightCardHTML(record, { settings = FLIGHT_SETTINGS, now = new D
       ${earlier.length > 1 ? `<p class="tiny muted">Our calls so far: ${earlier.map(x => `${esc(flightClock(x.at))} ${x.minutes >= 5 ? `+${x.minutes}m` : 'on time'}`).join(' → ')}</p>` : ''}
       ${record.outcome?.hit != null ? `<p class="tiny muted">${record.outcome.hit ? '🎯' : '🙈'} We said ${record.outcome.called >= 5 ? `about ${esc(late(record.outcome.called))} late` : 'on time'}; it left ${record.outcome.actual >= 5 ? `${esc(late(record.outcome.actual))} late` : 'on time'}.</p>` : ''}
       <p class="tiny muted">${record.checkedAt ? `Checked ${esc(flightClock(record.checkedAt))}` : 'Not checked yet'}${record.nextCheckAt && !record.done ? ` · next look about ${esc(flightClock(new Date(record.nextCheckAt).toISOString()))}` : ''}. Times are local to each airport. From FlightAware, the FAA and the Aviation Weather Center.</p>
-      ${record.problem && record.problem !== 'not-found' ? `<p class="tiny flight-problem">${esc(problemText(record))}</p>` : ''}
+      ${record.problem && record.problem !== 'not-found' ? `<p class="tiny flight-problem">${problemHTML(record)}</p>` : ''}
       <div class="flight-actions"><button type="button" class="btn" data-flight-refresh="${id}"${working ? ' disabled' : ''}>↻ Check now</button><button type="button" class="btn" data-flight-remove="${id}"${working ? ' disabled' : ''}>Stop tracking</button></div>
     </details></article>`;
 }
 // The whole Today card: tracked flights, then flights spotted in the calendar.
 export function flightsPanelHTML({ flights = [], spotted = [], configured = false, settings = FLIGHT_SETTINGS, history = [], now = new Date(), working = new Set() } = {}) {
   const cards = flights.map(r => flightCardHTML(r, { settings, now, busy:working.has(r.id) })).join('');
-  const spots = spotted.length ? `<div class="flight-spotted"><span class="flight-spotted-label">Spotted in your calendar</span>${spotted.map(s => `<div class="flight-spot"><span>✈️ <strong>${esc(flightLabel(s.ident))}</strong> · ${esc(dateLabel(s.date))}${s.title ? ` <small>${esc(s.title)}</small>` : ''}</span><span class="flight-spot-actions"><button type="button" class="btn btn-primary" data-flight-track="${esc(s.key)}"${working.has(s.key) ? ' disabled' : ''}>Track</button><button type="button" class="btn" data-flight-dismiss="${esc(s.key)}" aria-label="Not a flight to track">✕</button></span></div>`).join('')}${configured ? '' : '<p class="tiny muted">Add a FlightAware key in Settings → Flights and tracked flights start updating.</p>'}</div>` : '';
+  const spots = spotted.length ? `<div class="flight-spotted"><span class="flight-spotted-label">Spotted in your calendar</span>${spotted.map(s => `<div class="flight-spot"><span>✈️ <strong>${esc(flightLabel(s.ident))}</strong> · ${esc(dateLabel(s.date))}${s.title ? ` <small>${esc(s.title)}</small>` : ''}</span><span class="flight-spot-actions"><button type="button" class="btn btn-primary" data-flight-track="${esc(s.key)}"${working.has(s.key) ? ' disabled' : ''}>Track</button><button type="button" class="btn" data-flight-dismiss="${esc(s.key)}" aria-label="Not a flight to track">✕</button></span></div>`).join('')}${configured ? '' : '<p class="tiny muted">Add a FlightAware key in <button type="button" class="text-link" data-open-setting="flightSettings">Settings → Flights</button> and tracked flights start updating.</p>'}</div>` : '';
   const record = flightRecord(history);
   const score = record.flights ? `<p class="tiny muted flight-record">Our delay calls so far: within 15 minutes on ${record.hits} of ${record.flights} flight${record.flights === 1 ? '' : 's'}.</p>` : '';
   return cards + spots + (cards ? score : '');

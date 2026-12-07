@@ -306,7 +306,8 @@ function initUIHooks() {
     if (!isUnlocked() || !document.getElementById('keyboardShortcuts').checked || event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey || event.isComposing || event.repeat) return;
     if (event.target.closest?.('input, textarea, select, [contenteditable]:not([contenteditable="false"]), [role="textbox"]') || document.querySelector('dialog[open], .modal-backdrop:not(.hidden)')) return;
     if (event.key.toLowerCase() === 'n') { event.preventDefault(); fab.click(); }
-    if (event.key === '/') { event.preventDefault(); showView('calendar'); requestAnimationFrame(() => searchInput?.focus()); }
+    // “/” searches: Settings while it's open, otherwise the calendar.
+    if (event.key === '/') { event.preventDefault(); if (document.body.dataset.view === 'settings') document.getElementById('settingsSearch')?.focus(); else { showView('calendar'); requestAnimationFrame(() => searchInput?.focus()); } }
   });
 
   wireCalendarPage();

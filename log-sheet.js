@@ -3,8 +3,10 @@
 // logs open it too. Moved unchanged from baby.js; `ctx` is baby.js's shared state and actions.
 import { initNapBar } from './nap-bar.js';
 const $ = id => document.getElementById(id);
-let ctx, formChild, formVersion, formId, formEdit = null, napBar = null;
-const LOG_LOOK = { bottle:['🍼','Bottle','Save bottle'], diaper:['♡','Diaper change','Save diaper'], 'sleep-log':['☾','Finished sleep','Save sleep'], pump:['🤱','Pump','Save pump'] };
+let ctx, formChild, formVersion, formId, formEdit = null, formTimer = null, napBar = null;
+const LOG_LOOK = { bottle:['🍼','Bottle','Save bottle'], diaper:['♡','Diaper change','Save diaper'], 'sleep-log':['☾','Finished sleep','Save sleep'], 'sleep-stop':['☀','Finish sleep','Finish sleep'], pump:['🤱','Pump','Save pump'] };
+// Finishing the running timer uses the finished-sleep timeline, starting from when the timer began.
+const sleepy = kind => kind === 'sleep-log' || kind === 'sleep-stop';
 const lengthText = minutes => minutes < 60 ? `${minutes}m` : `${Math.floor(minutes / 60)}h${minutes % 60 ? ` ${minutes % 60}m` : ''}`;
 const AMOUNTS = { oz:[2, 3, 4, 5, 6], ml:[60, 90, 120, 150, 180] };
 const fmtAmount = (amount, units) => `${Number(amount)} ${units}`;
@@ -45,7 +47,7 @@ function syncLogForm() {
   syncLogSliders();
   const kind = $('babyLogKind').value, start = $('babyLogStart').value, end = $('babyLogEnd').value;
   $('babyLogStartText').textContent = relativeTime(start);
-  if (kind === 'sleep-log') {
+  if (sleepy(kind)) {
     const minutes = Math.round((new Date(end) - new Date(start)) / 60000);
     $('babyLogDuration').textContent = Number.isFinite(minutes) && minutes > 0 ? `${minutes >= 60 ? `${Math.floor(minutes / 60)}h ` : ''}${minutes % 60}m of sleep` : 'Wake-up must be after sleep started';
     // The nap: "10:37 PM → 11:38 PM" on top, the timeline under it, the exact boxes in step.
@@ -84,19 +86,23 @@ function syncLogForm() {
   // Say exactly what Save will do.
   if (!formEdit) {
     const diaper = { pee:'wet', poo:'dirty', both:'wet + dirty', dry:'dry' }[$('babyLogDiaper').value] || '';
-    $('babyLogSave').textContent = kind === 'bottle' ? `Save ${fmtAmount(amount || 0, units)} bottle` : kind === 'diaper' ? `Save ${diaper} diaper` : kind === 'sleep-log' ? (slept > 0 ? `Save ${lengthText(slept)} sleep` : 'Save sleep') : kind === 'pump' ? `Save ${Math.round((left + right) * 100) / 100} ${pumpUnits} pump` : 'Save';
+    $('babyLogSave').textContent = kind === 'bottle' ? `Save ${fmtAmount(amount || 0, units)} bottle` : kind === 'diaper' ? `Save ${diaper} diaper` : kind === 'sleep-log' ? (slept > 0 ? `Save ${lengthText(slept)} sleep` : 'Save sleep') : kind === 'sleep-stop' ? (slept > 0 ? `Finish ${lengthText(slept)} sleep` : 'Finish sleep') : kind === 'pump' ? `Save ${Math.round((left + right) * 100) / 100} ${pumpUnits} pump` : 'Save';
   }
 }
 // prefill: {start, end, amount, units, bottleType, mode} from quick add.
 function openLog(kind, prefill = {}, editing = null) {
   if (ctx.busy || !ctx.snapshot) return false;
+  const timer = ctx.snapshot.timer;
+  if (kind === 'sleep-stop' && !timer?.active) { ctx.showNotice('Frankie isn’t on a sleep timer right now.'); return false; }
   formChild = ctx.connection.selected; formVersion = ctx.connection.connectionVersion; formId = crypto.randomUUID(); formEdit = editing;
+  formTimer = kind === 'sleep-stop' ? { timerId:timer.uuid || null, expectedStart:timer.start || null } : null;
+  if (kind === 'sleep-stop') prefill = { ...prefill, start:prefill.start || timer.start, end:prefill.end || (timer.paused && timer.end) || Date.now() };
   $('babyLogForm').reset(); $('babyLogKind').value = kind; $('babyLogError').textContent = ''; $('babyLogNotesWrap').open = false;
   const [icon, title, save] = LOG_LOOK[kind]; $('babyLogIcon').textContent = icon; $('babyLogFor').textContent = kind === 'pump' ? 'FOR KARENA' : 'FOR FRANKIE';
   document.querySelectorAll('.log-custom-time').forEach(box => { delete box.dataset.open; }); $('babyLogTitle').textContent = editing ? `Edit ${title.toLowerCase()}` : title; $('babyLogSave').textContent = editing ? 'Save changes' : save;
-  $('babyLogNotesWrap').hidden = !!editing; // notes stay as they are in Huckleberry
+  $('babyLogNotesWrap').hidden = !!editing || kind === 'sleep-stop'; // notes stay as they are in Huckleberry (a timer keeps its own)
   $('babyLogStartLabel').textContent = kind === 'sleep-log' ? 'Fell asleep' : kind === 'diaper' ? 'Changed' : 'When';
-  document.querySelector('#babyLogForm .log-when').hidden = kind === 'sleep-log'; // a finished sleep has its own timeline
+  document.querySelector('#babyLogForm .log-when').hidden = sleepy(kind); // a finished sleep has its own timeline
   $('babyLogStart').value = ctx.inputTime(prefill.start || Date.now() - (kind === 'sleep-log' ? 3600000 : 0)); $('babyLogEnd').value = ctx.inputTime(prefill.end || Date.now());
   // New bottles start from the last bottle logged (amount, units, milk).
   const last = lastBottle(), same = $('babyLogSame');
@@ -112,7 +118,7 @@ function openLog(kind, prefill = {}, editing = null) {
   // Only mention the time zone when this device isn't on the household's.
   const deviceZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
   $('babyLogZone').textContent = deviceZone === ctx.zone() ? '' : `Times are in this device’s time zone (${deviceZone.replaceAll('_', ' ')}).`;
-  document.querySelectorAll('[data-log-fields]').forEach(group => { const active = group.dataset.logFields === kind; group.hidden = !active; group.querySelectorAll('input,select').forEach(input => { input.disabled = !active; }); });
+  document.querySelectorAll('[data-log-fields]').forEach(group => { const active = group.dataset.logFields === (kind === 'sleep-stop' ? 'sleep-log' : kind); group.hidden = !active; group.querySelectorAll('input,select').forEach(input => { input.disabled = !active; }); });
   syncLogForm(); $('babyLogDialog').showModal();
   return true;
 }
@@ -138,7 +144,7 @@ export function initLogSheet(context) {
     if (chip) {
       const id = chip.closest('[data-time-chips]').dataset.timeChips, input = $(id), length = new Date($('babyLogEnd').value) - new Date($('babyLogStart').value);
       input.value = ctx.inputTime(Date.now() - Number(chip.dataset.ago) * 60000);
-      if (id === 'babyLogEnd' && length > 0) $('babyLogStart').value = ctx.inputTime(new Date(input.value) - length); // "woke 10 min ago" keeps how long she slept
+      if (id === 'babyLogEnd' && length > 0 && $('babyLogKind').value === 'sleep-log') $('babyLogStart').value = ctx.inputTime(new Date(input.value) - length); // "woke 10 min ago" keeps how long she slept (finishing a timer keeps when it began)
       changed();
     }
     else if (step) { const ml = $('babyLogUnits').value === 'ml', input = $('babyLogAmount'), next = Math.max(ml ? 5 : 0.5, Number(input.value || 0) + Number(step.dataset.step) * (ml ? 10 : 0.5)); input.value = String(Math.round(next * 100) / 100); changed(); } // keeps quarters: 4.25 + ½ = 4.75
@@ -149,9 +155,13 @@ export function initLogSheet(context) {
   $('babyLogForm').addEventListener('submit', async e => {
     e.preventDefault(); if (ctx.busy) return;
     const kind = $('babyLogKind').value, start = new Date($('babyLogStart').value), end = new Date($('babyLogEnd').value);
-    if (isNaN(start) || +start > Date.now() + 60000 || +start < Date.now() - 30 * 86400000 || (kind === 'sleep-log' && (isNaN(end) || end <= start || +end > Date.now() + 60000 || end - start > 48 * 3600000))) { $('babyLogError').textContent = 'Choose valid times within the past 30 days. A finished sleep needs an end after its start, within 48 hours.'; return; }
+    if (isNaN(start) || +start > Date.now() + 60000 || +start < Date.now() - 30 * 86400000 || (sleepy(kind) && (isNaN(end) || end <= start || +end > Date.now() + 60000 || end - start > 48 * 3600000))) { $('babyLogError').textContent = 'Choose valid times within the past 30 days. A finished sleep needs an end after its start, within 48 hours.'; return; }
     const entry = formEdit ? {change:'edit',kind:formEdit.kind,id:formEdit.id,version:formEdit.version,start:start.toISOString()} : {kind,start:start.toISOString(),requestId:formId,notes:$('babyLogNotes').value};
     if (kind === 'sleep-log') entry.end = end.toISOString();
+    if (kind === 'sleep-stop') {
+      if (!ctx.snapshot?.timer?.active || (ctx.snapshot.timer.uuid || null) !== formTimer?.timerId) { $('babyLogError').textContent = 'This sleep timer changed. Close the window and try again.'; return; }
+      Object.assign(entry, { start:end.toISOString(), sleepStart:start.toISOString(), timerId:formTimer.timerId, expectedStart:formTimer.expectedStart }); delete entry.notes;
+    }
     if (kind === 'bottle') Object.assign(entry,{amount:Number($('babyLogAmount').value),units:$('babyLogUnits').value,bottleType:$('babyLogMilk').value});
     if (kind === 'diaper') entry.mode = $('babyLogDiaper').value;
     if (kind === 'pump') { Object.assign(entry, { left:Number($('babyLogLeft').value) || 0, right:Number($('babyLogRight').value) || 0, units:$('babyLogPumpUnits').value }); if (!(entry.left + entry.right > 0)) { $('babyLogError').textContent = 'Add how much came from at least one side.'; return; } }
@@ -159,7 +169,7 @@ export function initLogSheet(context) {
     ctx.busy = true; controls.forEach(control => { control.disabled = true; }); $('babyLogError').textContent = ''; ctx.home();
     try {
       if (formEdit) { await ctx.changeLog(entry,formChild,formVersion); $('babyLogDialog').close(); ctx.showNotice(ctx.demo ? 'Sample log updated.' : 'Updated in Huckleberry.'); }
-      else { await ctx.write(entry,formChild,formVersion); $('babyLogDialog').close(); ctx.showNotice(ctx.demo ? 'Sample log saved.' : 'Saved in Huckleberry.'); }
+      else { await ctx.write(entry,formChild,formVersion); $('babyLogDialog').close(); ctx.showNotice(ctx.demo ? (kind === 'sleep-stop' ? 'Sample sleep finished.' : 'Sample log saved.') : kind === 'sleep-stop' ? 'Sleep saved in Huckleberry.' : 'Saved in Huckleberry.'); }
       await ctx.refresh(true); if ($('frankieLogsDetails')?.open) ctx.loadLogs();
     }
     catch (e) { $('babyLogError').textContent = ctx.message(e); }
