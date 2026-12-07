@@ -12,6 +12,7 @@ import { freeEvenings, dateNightDraft } from './free-nights.js';
 import { skyState, skyArt } from './sky.js';
 import { answerQuestion, isQuestion } from './ask.js';
 import { parseFlightCommand, describeFlightCommand } from './flight-spot.js';
+import { findSettings, openSetting } from './settings-search.js';
 import { flightLabel, flightHeadline, flightPhase, flightClock, leaveBy, expectedOut, expectedIn, RISK_LABEL } from './flight-model.js';
 
 const $ = id => document.getElementById(id);
@@ -164,6 +165,8 @@ function paletteItems(query) {
   const events = ctx.getEvents().filter(event => new Date(event.end || event.start) >= now && new Date(event.start) <= horizon)
     .sort((a, b) => new Date(a.start) - new Date(b.start)).slice(0, 200);
   for (const event of events) items.push({ group:'Upcoming plans', icon:'◷', label:event.title, hint:`${new Date(event.start).toLocaleDateString([], { weekday:'short', month:'short', day:'numeric' })}${event.allDay ? '' : ` · ${clock(event.start)}`}`, run:() => ctx.openEvent(event.extendedProps?.sourceId || event.id, new Date(event.start).toISOString()), eventOnly:true });
+  // Settings cards whose words match (“flights”, “dark mode”, “white noise”): open Settings at that card.
+  if (q) for (const s of findSettings(q)) items.push({ group:'Settings', icon:s.icon, label:s.title, hint:s.groupName, keywords:`${s.eyebrow} ${s.keywords} settings`, run:() => openSetting(s.id), boost:-1 });
   if (q && !draft) {
     items.push({ group:'Create', icon:'🛒', label:`Add “${q}” to groceries`, run:() => ctx.addGrocery(q), boost:-5 });
     items.push({ group:'Search', icon:'⌕', label:`Search the calendar for “${q}”`, run:() => ctx.searchCalendar(q), boost:-6 });
@@ -213,7 +216,7 @@ function renderNowNext() {
   const { current, next } = nextUp(events, now);
   // Something outside stopped working (Settings → Connections has the details).
   if (health.length) { const a = health[0], short = { 'signed-out':'needs reconnecting', denied:'is refusing access', changed:'may have changed', failed:'didn’t send' }[a.problem] || `not answering since ${clock(a.since)}`;
-    parts.push(tile({ tone:'health', icon:'⚠', link:viewLink('settings', `<strong>${esc(a.name)}</strong>`), detail:`${esc(short)}${health.length > 1 ? ` · +${health.length - 1} more` : ''}` })); }
+    parts.push(tile({ tone:'health', icon:'⚠', link:`<button type="button" class="nn-link" data-open-setting="healthSettings"><strong>${esc(a.name)}</strong></button>`, detail:`${esc(short)}${health.length > 1 ? ` · +${health.length - 1} more` : ''}` })); }
   // Today's birthdays first; otherwise tomorrow's, so there's time to call or send a card.
   if (birthdaysShown()) {
     const start = new Date(now); start.setHours(0, 0, 0, 0); const dayAfter = new Date(start); dayAfter.setDate(dayAfter.getDate() + 2);

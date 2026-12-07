@@ -237,6 +237,9 @@ export function validateBabyWrite(input, now = Date.now()) {
   const start = Date.parse(input.start), end = input.end ? Date.parse(input.end) : null;
   if (!Number.isFinite(start) || start > now + 60000 || start < now - 30 * 86400000) fail('invalid-argument','Choose a time within the past 30 days.');
   if (input.kind === 'sleep-log' && (!Number.isFinite(end) || end <= start || end > now + 60000 || end - start > 48 * 3600000)) fail('invalid-argument','Choose a finished sleep lasting less than 48 hours.');
+  // Finishing a timer from the window may also correct when she fell asleep (sleepStart); start is when she woke.
+  const sleepStart = input.kind === 'sleep-stop' && input.sleepStart != null ? Date.parse(input.sleepStart) : null;
+  if (sleepStart !== null && (!Number.isFinite(sleepStart) || sleepStart >= start || start - sleepStart > 48 * 3600000 || sleepStart < now - 30 * 86400000)) fail('invalid-argument','Choose when she fell asleep: before she woke, and less than 48 hours earlier.');
   if (input.kind === 'bottle' && (!Number.isFinite(input.amount) || input.amount <= 0 || input.amount > (input.units === 'oz' ? 64 : 2000) || !['oz','ml'].includes(input.units) || !['Formula','Breast Milk','Cow Milk','Soy Milk','Other'].includes(input.bottleType))) fail('invalid-argument','Enter a valid bottle amount, unit, and type.');
   if (input.kind === 'diaper' && !['pee','poo','both','dry'].includes(input.mode)) fail('invalid-argument','Choose wet, dirty, both, or dry.');
   if (input.kind === 'pump') {
@@ -245,7 +248,7 @@ export function validateBabyWrite(input, now = Date.now()) {
     if (input.minutes !== undefined && (!Number.isInteger(input.minutes) || input.minutes < 1 || input.minutes > 180)) fail('invalid-argument','Enter a pumping time under 3 hours.');
   }
   if (input.notes !== undefined && (typeof input.notes !== 'string' || input.notes.length > 1000)) fail('invalid-argument','Keep notes under 1,000 characters.');
-  return {...input,start,end,notes:input.notes?.trim() || ''};
+  return {...input,start,end,sleepStart,notes:input.notes?.trim() || ''};
 }
 // The id Huckleberry's sleep timer gets when Hubert's House starts it (see writeHuckleberry).
 export const timerIdFor = (childId, requestId) => createHash('sha256').update(`${childId}/${requestId}/sleep-start`).digest('hex').slice(0,16);
@@ -276,7 +279,8 @@ export async function writeHuckleberry(client, childId, input, timezone, now = D
       let entry, last, field;
       if (data.kind === 'sleep-stop') {
         if (!timer.active || !input.timerId || timer.uuid !== input.timerId || epochMs(timer.timerStartTime) !== Date.parse(input.expectedStart)) fail('aborted','This sleep timer changed in Huckleberry. Refresh before stopping it.');
-        const start = epochMs(timer.timerStartTime), end = timer.paused ? epochMs(timer.timerEndTime) : data.start;
+        // Times chosen in the finish window win; otherwise the timer's own start (and its paused end).
+        const chosen = data.sleepStart !== null, start = chosen ? data.sleepStart : epochMs(timer.timerStartTime), end = chosen ? data.start : timer.paused ? epochMs(timer.timerEndTime) : data.start;
         if (!start || !end || end <= start || end - start > 48 * 3600000 || end > now + 60000) fail('failed-precondition','Check this sleep timer in Huckleberry before completing it.');
         entry = {start:start / 1000,duration:Math.floor((end - start) / 1000),offset:offsetAt(start,timezone),end_offset:offsetAt(end,timezone),...(timer.details ? {details:timer.details} : {}),lastUpdated:seconds};
         field = 'lastSleep'; last = {start:entry.start,duration:entry.duration,offset:entry.offset};

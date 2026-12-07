@@ -4,6 +4,7 @@ import { renderHTML } from './dom.js';
 import { eventChecklistGroups, eventChecklistKey } from './checklists.js';
 import { calendarClashes } from './event-planning.js';
 import { initMonitor } from './monitor-mode.js';
+import { initSettingsSearch } from './settings-search.js';
 const $ = id => document.getElementById(id);
 let store, items = [], events = [], currentKind = 'chore', taskFocus = 'all', openEvent, newEvent, viewChanged, onData;
 let noticeTimer, monitor, activeView = 'today';
@@ -87,6 +88,7 @@ export function initHousehold(options) {
     const chip = event.target.closest('[data-settings-jump]'); if (!chip) return;
     event.preventDefault(); $(chip.dataset.settingsJump)?.scrollIntoView?.({ behavior:'smooth', block:'start' });
   });
+  initSettingsSearch({ showView });
   monitor = initMonitor({ notice:showNotice, layoutChanged:() => viewChanged?.(activeView) });
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') { tick(); monitor.resume(); } });
   $('closeItemDialog').addEventListener('click', () => $('itemDialog').close());
