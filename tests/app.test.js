@@ -173,8 +173,9 @@ test('sample baby logs support bottles, diapers and sleep without calling a conn
   doc.querySelector('[data-time-chips="babyLogEnd"] [data-ago="10"]').click(); assert.equal(save.textContent,'Finish 35m sleep','an earlier wake-up keeps when she fell asleep');
   doc.getElementById('babyLogForm').dispatchEvent(new w.Event('submit',{cancelable:true})); await settle();
   assert.equal(dialog.open,false); assert.match(doc.getElementById('babySleep').textContent,/Start sleep/);
-  const woke=new Date(Date.now()-10*60000).toLocaleTimeString([],{hour:'numeric',minute:'2-digit'});
-  assert.match(doc.getElementById('babyStats').textContent,new RegExp(`Awake since ${woke.replace(/\s/g,'\\s')}`));
+  // The chip was tapped a few seconds ago, so a minute may have turned over since: either minute is right.
+  const woke=[10,11].map(m => new Date(Date.now()-m*60000).toLocaleTimeString([],{hour:'numeric',minute:'2-digit'}).replace(/\s/g,'\\s'));
+  assert.match(doc.getElementById('babyStats').textContent,new RegExp(`Awake since (${woke.join('|')})`));
   assert.deepEqual(errors,[]);
 });
 test('clicking a read-only iCloud event opens editable household assignments while protecting Apple fields', async t => {
