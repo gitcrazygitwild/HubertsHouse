@@ -16,11 +16,41 @@ async function setup(call) {
 test('passive Apple checks are deduplicated, while manual refresh and an uncovered range load again',async t=>{
  const calls=[];const {dom,api}=await setup(async(name,data)=>{calls.push({name,data});return name==='calendarStatus'?{connected:true,calendars:[],selected:[]}:{events:[],checkedAt:new Date().toISOString()};});t.after(()=>dom.window.close());
  await api.initCloudCalendar({}, {onEvents:()=>{},onCalendars:()=>{}});
- const reads=()=>calls.filter(call=>call.name==='calendarEvents');assert.equal(reads().length,1);
- await api.refreshCloud({force:false});assert.equal(reads().length,1);
- api.setCloudRange(new Date().toISOString(),new Date(Date.now()+86400000).toISOString());await settle();assert.equal(reads().length,1);
- await api.refreshCloud();assert.equal(reads().length,2);
- api.setCloudRange(new Date(Date.now()+70*86400000).toISOString(),new Date(Date.now()+80*86400000).toISOString());await settle();assert.equal(reads().length,4);
+ const reads=()=>calls.filter(call=>call.name==='calendarEvents');assert.equal(reads().length,2,'six months ahead comes in two pieces');
+ await api.refreshCloud({force:false});assert.equal(reads().length,2);
+ api.setCloudRange(new Date().toISOString(),new Date(Date.now()+86400000).toISOString());await settle();assert.equal(reads().length,2);
+ api.setCloudRange(new Date(Date.now()+150*86400000).toISOString(),new Date(Date.now()+160*86400000).toISOString());await settle();assert.equal(reads().length,2,'five months out is already loaded');
+ await api.refreshCloud();assert.equal(reads().length,4);
+ api.setCloudRange(new Date(Date.now()+200*86400000).toISOString(),new Date(Date.now()+210*86400000).toISOString());await settle();assert.equal(reads().length,6,'the near piece and the new dates; the far piece waits its 30 minutes');
+});
+test('how far ahead Apple events load is a choice saved on this device, and the far part refreshes every 30 minutes',async t=>{
+ const calls=[];let failFar=false,shown=[];
+ const {dom,w,doc,api}=await setup(async(name,data)=>{
+   if(name==='calendarStatus')return {connected:true,calendars:[],selected:['family']};
+   calls.push(data);
+   if(failFar&&Date.parse(data.start)>Date.now())throw new Error('Too many events in this range.');
+   return {events:[{id:`e-${data.start}`,title:'Plan'}],checkedAt:new Date().toISOString()};
+ });t.after(()=>dom.window.close());
+ const day=86400000,start=Date.now();let offset=0;w.Date.now=()=>start+offset;
+ await api.initCloudCalendar({}, {onEvents:events=>{shown=events;},onCalendars:()=>{}});
+ const select=doc.getElementById('cloudAhead');
+ assert.equal(doc.getElementById('cloudAheadField').hidden,false);
+ assert.deepEqual([...select.options].map(o=>o.textContent),['2 months','3 months','6 months','1 year']);
+ assert.equal(select.value,'183');assert.equal(calls.length,2);
+ calls.length=0;select.value='366';select.dispatchEvent(new w.Event('change'));await settle();
+ assert.equal(w.localStorage.getItem('hh_icloud_ahead'),'366');
+ assert.equal(calls.length,4,'a year is four pieces of up to 120 days');
+ assert.equal(Date.parse(calls[0].start),start-7*day);assert.equal(Date.parse(calls.at(-1).end),start+366*day);
+ assert.ok(calls.every(c=>Date.parse(c.end)-Date.parse(c.start)<=120*day),'each piece fits the server limit');
+ assert.equal(shown.length,4);
+ calls.length=0;offset=6*60000;await api.refreshCloud({force:false});
+ assert.equal(calls.length,1,'five minutes on, only the near piece');assert.equal(shown.length,4,'the far events stay');
+ calls.length=0;offset=37*60000;failFar=true;await api.refreshCloud({force:false});
+ assert.equal(calls.length,4,'after 30 minutes the far pieces load again');
+ assert.equal(shown.length,4,'a far piece that fails keeps its events and the near one still shows');
+ assert.equal(doc.getElementById('icloudBadge').textContent,'Connected');
+ calls.length=0;failFar=false;select.value='60';select.dispatchEvent(new w.Event('change'));await settle();
+ assert.equal(calls.length,1,'two months fits in one piece');assert.equal(shown.length,1);
 });
 test('an Apple password is cleared immediately and never stored in browser storage',async t=>{
  let finish, sent;
