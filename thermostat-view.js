@@ -121,9 +121,18 @@ export function thermostatHTML(state, { pending = {}, busy = null, now = Date.no
   return list.map(t => thermostatCard(t, { pending:pending[t.id] || {}, busy:busy === t.id, plan:schedule?.[t.id] || null, now })).join('')
     + `<p class="tiny muted">Checked ${esc(ago(state.checkedAt, now))}. Changes reach the thermostat within a minute or two. This goes through Honeywell’s Total Connect Comfort website, unofficially, so a change on their side can interrupt it.</p>`;
 }
-export function thermostatSettingsHTML(status, { demo = false } = {}) {
+// Whether TCC says it can cool (before the household's say takes Cool away).
+export const canCool = t => t.canCool ?? (t.modes || []).some(m => m === 'cool' || m === 'auto');
+// Settings: one switch per thermostat that reports cooling, for heat-only houses.
+function coolingHTML(thermostats = []) {
+  const list = thermostats.filter(canCool);
+  if (!list.length) return '';
+  return `<fieldset class="tstat-cooling"><legend>Air conditioning</legend>${list.map(t => `<label class="check"><input type="checkbox" data-tstat-cooling="${esc(t.id)}"${t.coolingOff ? '' : ' checked'} /> ${esc(t.name)} has air conditioning</label>`).join('')}
+    <p class="tiny muted">Heat only? Turn this off and Cool and Auto go away, and schedules only ask for a heating temperature.</p></fieldset>`;
+}
+export function thermostatSettingsHTML(status, { demo = false, thermostats = [] } = {}) {
   if (!status) return '<p class="tiny muted">Loading…</p>';
-  if (status.connected && !status.needsReconnect) return `<p class="tiny">Connected${status.connectedAt ? ` ${esc(new Date(status.connectedAt).toLocaleDateString([], { month:'short', day:'numeric', year:'numeric' }))}` : ''}. Both of you can see and change it on the Devices page, and set a day and night schedule there.</p><div class="connection-actions"><button type="button" class="btn" data-go="devices">Open Devices</button><button type="button" class="btn btn-danger" data-tstat-disconnect ${demo ? 'disabled' : ''}>Disconnect</button></div>`;
+  if (status.connected && !status.needsReconnect) return `<p class="tiny">Connected${status.connectedAt ? ` ${esc(new Date(status.connectedAt).toLocaleDateString([], { month:'short', day:'numeric', year:'numeric' }))}` : ''}. Both of you can see and change it on the Devices page, and set a day and night schedule there.</p>${coolingHTML(thermostats)}<div class="connection-actions"><button type="button" class="btn" data-go="devices">Open Devices</button><button type="button" class="btn btn-danger" data-tstat-disconnect ${demo ? 'disabled' : ''}>Disconnect</button></div>`;
   return `${status.needsReconnect ? '<p class="form-error">TCC signed this house out (was the password changed?). Sign in again to reconnect.</p>' : ''}
     <form id="thermostatForm" class="connection-form"><label class="field"><span>TCC email</span><input name="email" type="email" autocomplete="username" required /></label><label class="field"><span>Password</span><input name="password" type="password" autocomplete="current-password" required /></label>
     <p class="tiny muted">Use the account for the Total Connect Comfort app (mytotalconnectcomfort.com). TCC has no other way to stay signed in, so Hubert’s House keeps the email and password encrypted on its server, only to sign back in when TCC signs it out. This is an unofficial connection (the one Home Assistant uses). Newer thermostats set up in the Honeywell Home app use a different system and won’t show up.</p>

@@ -100,6 +100,8 @@ Settings → **Reminders on this phone** turns on notifications for bins out ton
 
 Connect each household member’s Apple account under their own sign-in. An iCloud calendar already shared between members can be selected by either member. A tablet left signed in can access that member’s selected calendars; choose a shared household calendar if that is the intended display audience.
 
+**Recently added** (Today, under the two columns, and the Calendar page's "Checklists & recent activity"): plans added in the last 7 days, newest first, with when they were added. `recent-events.js` reads household events' `createdAt` and Apple events' `CREATED` (set by Apple Calendar and by Hubert’s House when it adds one; `functions/ical.js` passes it on as `created`). Apple events are only loaded from a week ago to 50 days ahead, so one added for further out shows once the calendar has looked that far. A repeating event shows its next date once.
+
 Disconnect removes the encrypted credential from the service without changing Apple events. To revoke the password at Apple as well, delete it at account.apple.com.
 
 ## Live acceptance checks
@@ -339,6 +341,7 @@ What it does:
   - At each time, the server sets the thermostat and holds it there until the next time (a permanent hold), so the thermostat's own program is paused while it's on. A change by hand lasts until the next time.
   - It uses whichever temperature fits the mode (heat, cool, or both in auto), and waits while the system is off.
   - Turning it off puts the thermostat back on its own program.
+  - A heat-only house: untick **Downstairs has air conditioning** (one switch per thermostat) in **Settings → Pets & devices → Honeywell thermostat**. Cool and Auto then disappear from the card, and the schedule only asks for a heating temperature (the cooling one is kept but never sent while the system is in heat). The window's "No air conditioning?" link opens that switch. It's saved as `cooling` (thermostat id → false) in `privateThermostat/schedule`, and the server removes `cool`/`auto` from that thermostat's modes before sending them to either phone. Only thermostats TCC says can cool get a switch.
   - The `thermostatWatch` job runs every 5 minutes in Richmond time. It sends a time to TCC once, when it comes round, and reads one document otherwise. A change that fails (an offline thermostat, say) gets four tries, at least 10 minutes apart, and the card says what went wrong. It stops entirely while TCC needs reconnecting, and reconnecting sends the current time again.
 
 Connect it:

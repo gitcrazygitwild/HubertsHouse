@@ -28,6 +28,7 @@ export function demoStore() {
 }
 export function demoEvents() {
   function date(offset, hour) { const d = new Date(); d.setDate(d.getDate() + offset); d.setHours(hour,0,0,0); return d.toISOString(); }
+  const ago = minutes => new Date(Date.now() - minutes * 60000); // for Recently added
   return [
     { id: 'sample1', title: 'A slow morning & the farmers’ market', start: date(0,10), end: date(0,12), owner: 'both', type: 'general' },
     { id: 'sample2', title: 'Dinner at our favorite place', start: date(0,19), end: date(0,21), owner: 'both', type: 'general' },
@@ -35,10 +36,10 @@ export function demoEvents() {
     { id: 'sample4', title: 'A little time outside', start: date(2,16), end: date(2,17), owner: 'hanry', type: 'general' },
     { id: 'sample5', title: 'Yoga & a reset', start: date(2,8), end: date(2,9), owner: 'karena', type: 'general' },
     { id: 'sample6', title: 'Dinner together', start: date(1,18), end: date(1,20), owner: 'both', type: 'general' },
-    { id: 'sample7', title: 'Dentist', start: date(3,9), end: date(3,10), owner: 'hanry', type: 'appointment' },
+    { id: 'sample7', title: 'Dentist', start: date(3,9), end: date(3,10), owner: 'hanry', type: 'appointment', createdAt: ago(2 * 60) },
     { id: 'sample8', title: 'Movie night at home', start: date(4,19), end: date(4,21), owner: 'both', type: 'general' },
-    { id: 'sample9', title: 'A weekend away', start: date(5,0), end: date(6,0), owner: 'both', type: 'trip', allDay: true, location: 'Nags Head, NC' },
-    { id: 'sample10', title: 'Lunch with friends', start: date(7,12), end: date(7,14), owner: 'karena', type: 'party' },
+    { id: 'sample9', title: 'A weekend away', start: date(5,0), end: date(6,0), owner: 'both', type: 'trip', allDay: true, location: 'Nags Head, NC', createdAt: ago(3 * 24 * 60) },
+    { id: 'sample10', title: 'Lunch with friends', start: date(7,12), end: date(7,14), owner: 'karena', type: 'party', createdAt: ago(26 * 60) },
     { id: 'sample11', title: 'Fresh air & a long walk', start: date(8,10), end: date(8,12), owner: 'hanry', type: 'general' },
     { id: 'sample12', title: 'Dinner with the family', start: date(11,17), end: date(11,20), owner: 'both', type: 'party' },
     { id: 'sample13', title: 'Date night', start: date(13,18), end: date(13,21), owner: 'both', type: 'general' }

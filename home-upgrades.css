@@ -81,3 +81,15 @@
 .install-glyph { display:inline-block; padding:0 4px; border:1px solid var(--border); border-radius:6px; font-size:12px; }
 .install-done { color:var(--accent) !important; font-weight:600; }
 .install-more { margin-top:12px; }
+/* Today: Recently added (recent-events.js), full width under the two columns */
+.recent-card { grid-column:1 / -1; }
+.recent-card .section-heading > .tiny { white-space:nowrap; }
+.recent-list { display:grid; grid-template-columns:minmax(0, 1fr); }
+.recent-list .agenda-row { grid-template-columns:57px minmax(0, 1fr) auto; }
+.recent-ago { font-size:10px; color:var(--muted); white-space:nowrap; }
+@media (min-width:900px) {
+  .recent-list { grid-template-columns:repeat(2, minmax(0, 1fr)); column-gap:32px; }
+  .recent-list .agenda-row:last-child { border-bottom:0; }
+  .recent-list .agenda-row:not(:last-child) { border-bottom:1px solid var(--border2); }
+  .recent-list .agenda-row:nth-last-child(2):nth-child(odd) { border-bottom:0; }
+}

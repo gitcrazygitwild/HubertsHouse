@@ -12,6 +12,8 @@ import { trashEvents } from './trash-days.js';
 import { showNotice } from './household.js';
 import { setCloudRange } from './cloud-calendar.js';
 import { calendarEventContent } from './calendar-view.js';
+import { recentlyAdded, addedAgo } from './recent-events.js';
+import { localDate } from './calendar-model.js';
 
 let ctx = {};
 export function connectCalendarPage(context) { ctx = context; }
@@ -342,50 +344,36 @@ export function renderPanels() {
 function renderUpdates() {
   if (!updatesListEl) return;
 
-  const now = new Date();
-  const cutoff = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000);
-
-  const recent = ctx.rawDocs
-    .map(d => {
-      const createdAt =
-        d.createdAt?.toDate ? d.createdAt.toDate() :
-        d.createdAt instanceof Date ? d.createdAt :
-        d.createdAt ? new Date(d.createdAt) : null;
-
-      return {
-        id: d.id,
-        title: d.title || "",
-        start: d.start ? new Date(d.start) : null,
-        owner: normalizeOwner(d.owner),
-        ownerCustom: d.ownerCustom || "",
-        type: d.type || "general",
-        notes: d.notes || "",
-        checklist: Array.isArray(d.checklist) ? d.checklist : [],
-        createdAt
-      };
-    })
-    .filter(x => x.createdAt && x.createdAt >= cutoff)
-    .sort((a,b) => b.createdAt.getTime() - a.createdAt.getTime())
-    .slice(0, 12);
+  // The same list as Today's Recently added: household and Apple Calendar events, a repeating one once.
+  const recent = recentlyAdded(ctx.rawDocs, { limit:12 }).map(({ doc:d, added }) => ({
+    id: d.id,
+    title: d.title || "",
+    start: d.start ? localDate(d.start) : null,
+    allDay: !!d.allDay,
+    owner: normalizeOwner(d.owner),
+    ownerCustom: d.ownerCustom || "",
+    where: d.icloud ? (d.calendarName || "iCloud") : "",
+    createdAt: added
+  }));
 
   if (!recent.length) {
-    updatesListEl.textContent = "No new events in the last 7 days.";
+    updatesListEl.textContent = "Nothing added in the last 7 days.";
     return;
   }
 
   const html = recent.map(d => {
     const ownerLabel = d.owner === "custom" ? (d.ownerCustom || "Other") : d.owner;
-    const when = d.start ? formatWhenForPanel({ start: d.start, end: null, allDay: false }) : "—";
+    const when = d.start ? formatWhenForPanel({ start: d.start, end: null, allDay: d.allDay }) : "—";
     const style = OWNER_STYLE[d.owner] || OWNER_STYLE.custom;
 
     return `
-      <div class="panel-card" data-open-id="${d.id}" style="border-left: 5px solid ${style.border}; cursor:pointer;">
+      <div class="panel-card" data-open-id="${escapeHtml(d.id)}" style="border-left: 5px solid ${style.border}; cursor:pointer;">
         <div style="display:flex; align-items:center; gap:10px; margin-bottom:6px;">
           <span class="owner-pill">${escapeHtml(ownerLabel)}</span>
           <strong style="font-size:16px;">${escapeHtml(d.title)}</strong>
         </div>
-        <div class="tiny muted">${escapeHtml(when)}</div>
-        <div class="tiny muted">Added: ${escapeHtml(d.createdAt.toLocaleString())}</div>
+        <div class="tiny muted">${escapeHtml(when)}${d.where ? ` · ${escapeHtml(d.where)}` : ""}</div>
+        <div class="tiny muted">Added ${escapeHtml(addedAgo(d.createdAt))}</div>
       </div>
     `;
   }).join("");

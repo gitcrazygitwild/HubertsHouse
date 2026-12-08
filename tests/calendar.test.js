@@ -23,6 +23,13 @@ test('legacy Apple assignments are read, while new owner changes leave Apple pro
   assert.equal(record.owner,'karena');assert.equal(record.withFrankie,true);assert.match(saved,/LOCATION:Favorite cafe/);
   assert.doesNotMatch(writeEvent({...input,owner:'hanry',withFrankie:true},null,'new'),/X-HUBERTS/);
 });
+test('Apple’s CREATED time comes with each event, for Recently added', () => {
+  const created = event.replace('DTSTAMP:20261114T120000Z', 'DTSTAMP:20261114T120000Z\r\nCREATED:20261113T090000Z');
+  assert.equal(readEvents({data:created,token,etag:'v1'},calendar,'2026-11-01','2026-12-01')[0].created,'2026-11-13T09:00:00.000Z');
+  assert.equal(readEvents({data:event,token,etag:'v1'},calendar,'2026-11-01','2026-12-01')[0].created,null,'none given: none guessed');
+  const [made] = readEvents({data:writeEvent(input,null,'new-one',new Date('2026-12-08T15:00:00Z')),token,etag:'v1'},calendar,'2026-11-01','2026-12-01');
+  assert.equal(made.created,'2026-12-08T15:00:00.000Z','events made here say when');
+});
 test('all-day dates stay calendar dates and use an exclusive iCloud end', () => {
   const data = writeEvent({...input,allDay:true,startDate:'2026-11-15',endDate:'2026-11-17'},null,'all-day');
   assert.match(data,/DTSTART;VALUE=DATE:20261115/); assert.match(data,/DTEND;VALUE=DATE:20261118/);

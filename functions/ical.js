@@ -5,6 +5,8 @@ function calendarDocument(data) {
   try { const component = new ICAL.Component(ICAL.parse(data)); if (component.name !== 'vcalendar') throw new Error(); return component; }
   catch { throw new CalendarError('data-loss', 'An iCloud event could not be read.'); }
 }
+// When the event was first saved (CREATED), for the app's “Recently added”. Null if Apple didn't say.
+function createdOf(component) { try { const value = component.getFirstPropertyValue('created'); return value?.toJSDate ? value.toJSDate().toISOString() : null; } catch { return null; } }
 function hasScheduling(component) { return component.hasProperty('attendee') || component.hasProperty('organizer'); }
 function localDate(time) { return time.toString().slice(0,10); }
 function outputDate(time) { return time.isDate ? `${localDate(time)}T00:00:00` : time.zone?.tzid === 'floating' ? time.toString() : time.toJSDate().toISOString(); }
@@ -28,7 +30,7 @@ export function readEvents(object, calendar, start, end) {
       owner:['hanry','karena','both','custom'].includes(event.component.getFirstPropertyValue('x-huberts-owner')) ? event.component.getFirstPropertyValue('x-huberts-owner') : 'both',
       ownerCustom:String(event.component.getFirstPropertyValue('x-huberts-owner-name') || ''),
       withFrankie:event.component.getFirstPropertyValue('x-huberts-frankie') === 'TRUE' && ['hanry','karena','both'].includes(event.component.getFirstPropertyValue('x-huberts-owner') || 'both'),
-      color:calendar.color, uid:event.uid, recurring, readOnlyReason, icloud:true,
+      color:calendar.color, uid:event.uid, recurring, readOnlyReason, icloud:true, created:createdOf(event.component),
       // The existing household editor uses inclusive all-day ends.
       editEnd:s.isDate ? (() => { const last = e.clone(); last.adjust(-1,0,0,0); return `${localDate(last)}T00:00:00`; })() : outputDate(e)
     });

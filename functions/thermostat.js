@@ -224,17 +224,25 @@ export function createThermostat({ db, key, encrypt, decrypt, client = createTcc
       const session = await client.reading(jar, match.device.DeviceID);
       if (session?.deviceLive === false || session?.communicationLost === true) fail('failed-precondition', `${text(match.device.Name || 'The thermostat')} is offline. Check its Wi-Fi.`);
       const change = decide(readThermostat(match.device, session, match.location));
-      if (!change) return { ok:true, skipped:true, thermostat:readThermostat(match.device, session, match.location) };
+      if (!change) return { ok:true, skipped:true, thermostat:present(readThermostat(match.device, session, match.location), await loadPlans()) };
       const settings = planChange(session, change);
       await client.submit(jar, { ...settings, DeviceID:match.device.DeviceID });
       const thermostat = readThermostat(match.device, applySettings(session, settings), match.location);
       const saved = (await ref.get()).data()?.cache;
       const cache = saved?.thermostats ? { ...saved, thermostats:saved.thermostats.map(t => t.id === thermostat.id ? thermostat : t) } : null;
       await ref.set({ cache }, { merge:true });
-      return { ok:true, thermostat };
+      return { ok:true, thermostat:present(thermostat, await loadPlans()) };
     });
   }
   const loadPlans = async () => { const snap = await plansRef.get(); return snap.exists ? snap.data() || {} : {}; };
+  // A thermostat as the app shows it: TCC's reading, minus Cool and Auto when the household says
+  // there's no air conditioning (many heat-only installs still report cooling).
+  const present = (t, plans) => {
+    if (!t?.modes) return t;
+    const canCool = t.modes.includes('cool') || t.modes.includes('auto'), off = canCool && plans?.cooling?.[t.id] === false;
+    return { ...t, canCool, ...(off ? { modes:t.modes.filter(m => m !== 'cool' && m !== 'auto'), coolingOff:true } : {}) };
+  };
+  const presentAll = (reading, plans) => reading?.thermostats ? { ...reading, thermostats:reading.thermostats.map(t => present(t, plans)) } : reading;
   // A schedule time, as a hold until the next one (watch() sends that), so the thermostat's
   // own program can't undo it. Off: it waits. Records how it went, by occurrence (periodKey).
   async function applyPlan(id, plan, last) {
@@ -269,15 +277,15 @@ export function createThermostat({ db, key, encrypt, decrypt, client = createTcc
       await ref.set({ credential:encrypt({ email:address, password:String(password), jar }, key(), owner), connectedAt:iso(now()), connectedBy:uid, lastLoginAt:iso(now()), needsReconnect:false, cache:first });
       const plans = await loadPlans(); // the schedule's current times apply again on the next check
       if (Object.keys(plans.applied || {}).length) await plansRef.set({ applied:Object.fromEntries(Object.keys(plans.applied).map(id => [id, null])) }, { merge:true });
-      return { connected:true, ...first };
+      return { connected:true, ...presentAll(first, plans) };
     },
     async disconnect() { await ref.delete(); return { connected:false }; },
     async snapshot({ force = false } = {}) {
       const snap = await ref.get(), record = snap.exists ? snap.data() : null;
-      if (!force && record?.credential && !record.needsReconnect && record.cache?.checkedAt && now() - Date.parse(record.cache.checkedAt) < CACHE_MS) return { connected:true, ...record.cache };
+      if (!force && record?.credential && !record.needsReconnect && record.cache?.checkedAt && now() - Date.parse(record.cache.checkedAt) < CACHE_MS) return { connected:true, ...presentAll(record.cache, await loadPlans()) };
       const fresh = await withSession(readAll);
       await ref.set({ cache:fresh }, { merge:true });
-      return { connected:true, ...fresh };
+      return { connected:true, ...presentAll(fresh, await loadPlans()) };
     },
     // One change to one thermostat, checked against its latest reading first.
     async change(deviceId, change) { return changeWith(deviceIdOf(deviceId), () => change); },
@@ -286,11 +294,11 @@ export function createThermostat({ db, key, encrypt, decrypt, client = createTcc
     async saveSchedule(uid, deviceId, input = {}) {
       const id = deviceIdOf(deviceId), home = (await ref.get()).data();
       if (!home?.credential) fail('failed-precondition', 'Connect your Honeywell thermostat in Settings first.');
-      const known = home.cache?.thermostats?.find(t => t.id === id);
+      const plans = await loadPlans(), known = present(home.cache?.thermostats?.find(t => t.id === id), plans);
       if (!known) fail('not-found', 'That thermostat is no longer on the TCC account. Refresh the page.');
       const { plan, error } = checkPlan(input, known);
       if (error) fail('invalid-argument', error);
-      const plans = await loadPlans(), was = plans.thermostats?.[id];
+      const was = plans.thermostats?.[id];
       await plansRef.set({ thermostats:{ ...(plans.thermostats || {}), [id]:plan }, applied:{ ...(plans.applied || {}), [id]:null }, updatedAt:iso(now()), updatedBy:uid }, { merge:true });
       let thermostat = known, note = null;
       if (plan.on) {
@@ -304,6 +312,16 @@ export function createThermostat({ db, key, encrypt, decrypt, client = createTcc
         catch (error) { note = `Saved. ${error.message}`; }
       }
       return { ok:true, schedule:{ on:plan.on, periods:plan.periods, problem:null }, thermostat, note };
+    },
+    // Whether a thermostat has air conditioning (the household's say; TCC can't always tell).
+    async setCooling(uid, deviceId, on) {
+      const id = deviceIdOf(deviceId), home = (await ref.get()).data();
+      if (!home?.credential) fail('failed-precondition', 'Connect your Honeywell thermostat in Settings first.');
+      const known = home.cache?.thermostats?.find(t => t.id === id);
+      if (!known) fail('not-found', 'That thermostat is no longer on the TCC account. Refresh the page.');
+      const plans = await loadPlans(), cooling = { ...(plans.cooling || {}), [id]:on === true };
+      await plansRef.set({ cooling, updatedAt:iso(now()), updatedBy:uid }, { merge:true });
+      return { ok:true, thermostat:present(known, { cooling }) };
     },
     // Every few minutes: each thermostat on a schedule gets its current time once. Nothing is
     // sent to TCC unless a time has changed; failures get a few spaced-out tries.
