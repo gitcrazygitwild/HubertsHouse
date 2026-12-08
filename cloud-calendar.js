@@ -5,7 +5,22 @@ import { showNotice } from './household.js';
 const $ = id => document.getElementById(id);
 let functions, connection = {connected:false}, onEvents, onCalendars, onChecklists, demo = false, checkedAt, lastError = '', range;
 let inFlight = null, generation = 0, lastAttempt = 0, loadedRangeKey = '';
-const POLL_MS = 5 * 60000;
+let far = { at:0, key:'', events:[] }; // Apple events past the first chunk, refreshed less often
+const POLL_MS = 5 * 60000, DAY = 86400000, CHUNK_DAYS = 120, FAR_MS = 30 * 60000;
+// How far ahead Apple events load for Today, search and Recently added (saved on this device).
+// The Calendar page loads any other dates when you go to them.
+export const AHEAD_CHOICES = [[60, '2 months'], [91, '3 months'], [183, '6 months'], [366, '1 year']];
+const AHEAD_KEY = 'hh_icloud_ahead', AHEAD_DEFAULT = 183;
+export function lookAhead() {
+  let saved = null; try { saved = Number(localStorage.getItem(AHEAD_KEY)); } catch {}
+  return AHEAD_CHOICES.some(([days]) => days === saved) ? saved : AHEAD_DEFAULT;
+}
+// A week back to `ahead` days on, in pieces the server accepts (up to about four months each).
+export function cloudRanges(nowMs, ahead = lookAhead()) {
+  const ranges = [], end = nowMs + ahead * DAY;
+  for (let cursor = nowMs - 7 * DAY; cursor < end; cursor += CHUNK_DAYS * DAY) ranges.push({ start:new Date(cursor).toISOString(), end:new Date(Math.min(cursor + CHUNK_DAYS * DAY, end)).toISOString() });
+  return ranges;
+}
 const rangeKey = () => range ? `${range.start}/${range.end}` : '';
 export const cloudState = () => connection;
 async function call(name,data = {}) { const result = await httpsCallable(functions,name,{timeout:120000})(data); return result.data; }
@@ -22,6 +37,11 @@ export async function initCloudCalendar(app, options) {
   onEvents = options.onEvents; onCalendars = options.onCalendars; onChecklists=options.onChecklists; demo = !!options.demo;
   functions = app ? getFunctions(app,config.functionsRegion) : null;
   render();
+  const ahead = $('cloudAhead');
+  if (ahead) {
+    ahead.innerHTML = AHEAD_CHOICES.map(([days, label]) => `<option value="${days}">${label}</option>`).join(''); ahead.value = String(lookAhead());
+    ahead.addEventListener('change', () => { try { localStorage.setItem(AHEAD_KEY, ahead.value); } catch {} refreshCloud(); });
+  }
   if (demo || !config.calendarServiceEnabled) return;
   try { connection = await call('calendarStatus'); render(); onCalendars(connection); await refreshCloud(); }
   catch (e) { lastError = message(e); render(); }
@@ -36,7 +56,7 @@ export async function refreshCloud({force = true} = {}) {
   if (!connection.connected || demo || !config.calendarServiceEnabled) return;
   if (!force && inFlight) { await inFlight; return refreshCloud({force:false}); }
   const nowMs = Date.now();
-  const withinBaseline = !range || (+new Date(range.start) >= nowMs - 7 * 86400000 && +new Date(range.end) <= nowMs + 50 * 86400000);
+  const withinBaseline = !range || (+new Date(range.start) >= nowMs - 7 * DAY && +new Date(range.end) <= nowMs + lookAhead() * DAY);
   if (!force && nowMs - lastAttempt < POLL_MS && (withinBaseline || rangeKey() === loadedRangeKey)) return;
   const version = ++generation;
   if (inFlight) { await inFlight; if (!connection.connected || version !== generation) return; }
@@ -44,18 +64,25 @@ export async function refreshCloud({force = true} = {}) {
   const requestedRange = rangeKey();
   inFlight = (async () => {
     try {
-      const now = new Date(), from = new Date(now.getTime() - 7 * 86400000), to = new Date(now.getTime() + 50 * 86400000);
-      const ranges = [{start:from.toISOString(),end:to.toISOString()}];
+      const nowMs = Date.now(), ahead = lookAhead(), base = cloudRanges(nowMs, ahead);
+      const from = new Date(base[0].start), to = new Date(base.at(-1).end);
+      // The first piece loads every time; the rest only every 30 minutes, when asked, or when the choice changes.
+      const farKey = `${ahead}/${[...connection.selected || []].join(',')}`, farDue = force || far.key !== farKey || nowMs - far.at > FAR_MS;
+      const ranges = farDue ? base : base.slice(0, 1), extraFrom = ranges.length;
       if (range && (new Date(range.start) < from || new Date(range.end) > to)) {
         const rangeStart = new Date(range.start), rangeEnd = new Date(range.end);
-        if (rangeEnd - rangeStart > 366 * 86400000) throw new Error('Choose an iCloud date range of one year or less.');
-        for (let cursor = rangeStart.getTime(); cursor < rangeEnd.getTime(); cursor += 120 * 86400000) {
-          ranges.push({start:new Date(cursor).toISOString(),end:new Date(Math.min(cursor + 120 * 86400000,rangeEnd.getTime())).toISOString()});
+        if (rangeEnd - rangeStart > 366 * DAY) throw new Error('Choose an iCloud date range of one year or less.');
+        for (let cursor = rangeStart.getTime(); cursor < rangeEnd.getTime(); cursor += CHUNK_DAYS * DAY) {
+          ranges.push({start:new Date(cursor).toISOString(),end:new Date(Math.min(cursor + CHUNK_DAYS * DAY,rangeEnd.getTime())).toISOString()});
         }
       }
-      const results = await Promise.all(ranges.map(r => call('calendarEvents',r)));
+      // A far piece that fails keeps what it had and tries again next time; the near one still shows.
+      const results = await Promise.all(ranges.map((r, i) => { const pending = call('calendarEvents',r); return i > 0 && i < extraFrom ? pending.catch(() => null) : pending; }));
       if (version !== generation) return;
-      const records = new Map(); for (const result of results) for (const event of result.events) records.set(event.id,event);
+      const farResults = results.slice(1, extraFrom);
+      if (farDue && farResults.every(Boolean)) far = { at:nowMs, key:farKey, events:farResults.flatMap(result => result.events) };
+      const records = new Map(); for (const event of far.events) records.set(event.id, event);
+      for (const result of [results[0], ...results.slice(extraFrom)]) for (const event of result.events) records.set(event.id, event);
       loadedRangeKey = requestedRange; onChecklists?.(results[0].checklists || []); onEvents([...records.values()]); checkedAt = results[0].checkedAt; lastError = ''; status();
       if ($('cloudError')) $('cloudError').textContent = '';
       if ($('cloudChecked')) $('cloudChecked').textContent = `Last checked ${new Date(checkedAt).toLocaleTimeString([], {hour:'numeric',minute:'2-digit'})}. Checks every five minutes while this page is open.`;
@@ -76,6 +103,7 @@ function connectForm(container) {
 }
 function render() {
   status(); const panel = $('icloudPanel');
+  const aheadField = $('cloudAheadField'); if (aheadField) aheadField.hidden = !(demo || connection.connected);
   if (demo || !config.calendarServiceEnabled) {
     panel.innerHTML = `<div class="connection-note"><strong>${demo ? 'Explore the house first.' : 'One-time setup needed'}</strong><p>${demo ? 'This preview uses sample events. Your Apple Account is never connected in preview mode.' : 'Your private calendar service needs to be activated before connecting iCloud. After setup, you can choose calendars and use an Apple app-specific password here.'}</p></div><p class="tiny">iCloud updates appear here on refresh and every five minutes while open. Regular events can be created, edited, and deleted. Recurring events and invitations appear here; manage those in Apple Calendar.</p>`;
     return;
@@ -108,7 +136,7 @@ function render() {
   $('disconnectCloud').addEventListener('click',async e => {
     if (!confirm('Disconnect iCloud from Hubert’s House? Your Apple Calendar events will stay in iCloud.')) return;
     e.target.disabled = true;
-    try { await call('calendarDisconnect'); generation++; connection = {connected:false}; checkedAt = null; lastError = ''; onChecklists?.([]); onEvents([]); onCalendars(connection); render(); showNotice('iCloud disconnected.'); }
+    try { await call('calendarDisconnect'); generation++; connection = {connected:false}; far = { at:0, key:'', events:[] }; checkedAt = null; lastError = ''; onChecklists?.([]); onEvents([]); onCalendars(connection); render(); showNotice('iCloud disconnected.'); }
     catch (error) { $('cloudError').textContent = message(error); e.target.disabled = false; }
   });
 }
