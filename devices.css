@@ -135,6 +135,10 @@
 .tstat-plan-remove:hover { background:var(--soft); color:var(--text); }
 .tstat-plan-add { width:100%; }
 .tstat-plan-dialog { width:600px; }
+.tstat-plan-hint { margin:10px 0 0; }
+.tstat-cooling { border:1px solid var(--border); border-radius:12px; padding:10px 14px 4px; margin:14px 0 0; max-width:480px; }
+.tstat-cooling legend { font-size:12px; font-weight:600; padding:0 6px; }
+.tstat-cooling .check { display:flex; align-items:center; gap:8px; margin:6px 0; font-size:14px; }
 [data-theme="dark"] .tstat.is-heat .tstat-doing, [data-theme="dark"] .tstat-heat strong { color:#f2a77c; }
 [data-theme="dark"] .tstat.is-cool .tstat-doing, [data-theme="dark"] .tstat-cool strong { color:#8ec2f0; }
 [data-theme="dark"] .tstat.is-offline .tstat-doing { color:#e8c27a; }

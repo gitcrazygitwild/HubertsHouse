@@ -445,6 +445,7 @@ export const thermostat = endpoint(async (uid, input = {}) => {
   if (input.action === 'snapshot') return thermostatService.snapshot({ force:input.force === true });
   if (input.action === 'change') return thermostatService.change(input.deviceId, input.change);
   if (input.action === 'saveSchedule') return thermostatService.saveSchedule(uid, input.deviceId, input.schedule);
+  if (input.action === 'setCooling') return thermostatService.setCooling(uid, input.deviceId, input.on === true);
   throw new ThermostatError('invalid-argument', 'Choose a thermostat action.');
 });
 // The household's own thermostat schedule: each time is sent once, when it comes round.

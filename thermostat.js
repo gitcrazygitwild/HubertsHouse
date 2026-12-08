@@ -6,7 +6,7 @@ import { getFunctions, httpsCallable } from 'https://www.gstatic.com/firebasejs/
 import { config } from './config.js';
 import { showNotice, showView } from './household.js';
 import { renderHTML } from './dom.js';
-import { thermostatHTML, thermostatSettingsHTML, sampleThermostats, sampleSchedule, stepFor, degrees, clock12, MODE_LABEL, planRowsHTML, planRowHTML, readPlanRows, planNextText, planWhen } from './thermostat-view.js';
+import { thermostatHTML, thermostatSettingsHTML, sampleThermostats, sampleSchedule, stepFor, degrees, clock12, MODE_LABEL, planRowsHTML, planRowHTML, readPlanRows, planNextText, planWhen, canCool } from './thermostat-view.js';
 import { checkPlan, currentPeriod, nextPeriod, periodChange, MAX_PERIODS } from './thermostat-schedule.js';
 
 const $ = id => document.getElementById(id);
@@ -30,6 +30,7 @@ const doneText = (t, change, plan) => change.mode ? `${t.name}: ${MODE_LABEL[cha
   : change.hold === 'schedule' ? `${t.name} is back on its schedule.`
   : change.hold === 'permanent' ? `${t.name} will keep this temperature until you change it.`
   : `${t.name}: ${change.heat !== undefined ? 'heat' : 'cool'} set to ${degrees(change.heat ?? change.cool, t.unit)}${untilText(t, plan)}.`;
+const coolNotice = (t, on) => on ? `${t.name}: cooling is back.` : `${t.name}: heat only. Cool and Auto are hidden.`;
 const planNotice = (t, plan, was) => { const next = planNextText(t, plan); return plan.on ? `${t.name}: schedule saved.${next ? ` Next: ${next}.` : ''}` : was?.on ? `${t.name} is back on its own program.` : `${t.name}: schedule saved. It’s off for now.`; };
 
 export function initThermostat(app, { demo = false } = {}) {
@@ -42,7 +43,7 @@ export function initThermostat(app, { demo = false } = {}) {
   const find = id => state.thermostats?.find(t => t.id === id);
   const draw = () => {
     if (panel) renderHTML(panel, thermostatHTML(state, { pending, busy, schedule }));
-    if (settings) renderHTML(settings, thermostatSettingsHTML(status, { demo }));
+    if (settings) renderHTML(settings, thermostatSettingsHTML(status, { demo, thermostats:state?.thermostats || [] }));
     const thermostats = (state?.thermostats || []).map(t => { const next = planNextText(t, schedule[t.id]); return next ? { ...t, next } : t; });
     window.dispatchEvent(new CustomEvent('hh:thermostat', { detail:state?.loading ? null : { connected:!!state?.connected, thermostats, checkedAt:state?.checkedAt || null } }));
   };
@@ -99,6 +100,7 @@ export function initThermostat(app, { demo = false } = {}) {
     $('tstatPlanTitle').textContent = t.name;
     planOn.checked = plan ? plan.on : true; // "Set a schedule" means they want one
     rows.innerHTML = planRowsHTML(t, plan); planError.textContent = '';
+    if ($('tstatPlanCoolHint')) $('tstatPlanCoolHint').hidden = !canCool(t) || !!t.coolingOff;
     if (!dialog.open) dialog.showModal();
   }
   dialog?.addEventListener('click', event => {
@@ -143,6 +145,21 @@ export function initThermostat(app, { demo = false } = {}) {
     connecting = true;
     try { await call({ action:'disconnect' }); status = { connected:false }; state = { connected:false }; draw(); showNotice('Thermostat disconnected.'); }
     catch (e) { showNotice(failure(e)); } finally { connecting = false; }
+  });
+  // Air conditioning on or off for one thermostat (heat-only houses turn it off).
+  settings?.addEventListener('change', async event => {
+    const box = event.target.closest?.('[data-tstat-cooling]'), t = box && find(box.dataset.tstatCooling); if (!t) return;
+    const on = box.checked;
+    if (demo) {
+      const next = on ? { ...t, modes:[...new Set([...t.modes.filter(m => m !== 'off'), 'cool', 'auto', 'off'])], coolingOff:undefined, canCool:true } : { ...t, modes:t.modes.filter(m => m !== 'cool' && m !== 'auto'), coolingOff:true, canCool:true };
+      state = { ...state, thermostats:state.thermostats.map(x => x.id === t.id ? next : x) }; draw(); showNotice(`${coolNotice(t, on)} (preview)`); return;
+    }
+    box.disabled = true;
+    try {
+      const { thermostat } = (await call({ action:'setCooling', deviceId:t.id, on })).data;
+      state = { ...state, thermostats:state.thermostats.map(x => x.id === t.id ? thermostat : x) }; draw(); showNotice(coolNotice(t, on));
+    } catch (e) { box.checked = !on; showNotice(failure(e)); }
+    finally { if (box.isConnected) box.disabled = false; }
   });
   settings?.addEventListener('submit', async event => {
     if (event.target.id !== 'thermostatForm') return; event.preventDefault();

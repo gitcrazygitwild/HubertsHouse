@@ -24,6 +24,7 @@ async function fixture(options = {}) {
   await module('household-model.js',['dateKey','dueLabel','completionPatch','validateItem','escapeHTML','OWNERS','CATEGORIES','filterTaskItems','guessAisle']);
   await module('calendar-model.js',['localDate','startOfDay','nextDay','eventEnd','eventsOnDay','checklistProgress']);
   await module('dom.js',['renderHTML']);
+  await module('recent-events.js',[],'const esc=escapeHTML;');
   await module('jokes.js',['dadJokes','afterDarkJokes','dailyJokes']);
   await module('daily-content.js',['dailyContent']);
   await module('holidays.js',['usHolidays','holidaysInRange','holidaysEnabled','holidayEvents']);
@@ -603,9 +604,41 @@ test('Thermostat schedule in the preview: the window, adding and removing times,
   doc.getElementById('tstatPlanOn').checked=false; await submit();
   assert.match(doc.getElementById('notice').textContent,/^Downstairs is back on its own program\. \(preview\)$/);
   assert.match(card('1001').textContent,/Following the schedule/); assert.match(card('1001').querySelector('.tstat-plan').textContent,/Set a schedule/);
-  dialog.querySelector('[data-tstat-plan-close]')?.click();
+  // A heat-only house: Settings → Honeywell thermostat → no air conditioning.
+  card('1001').querySelector('[data-tstat-plan]').click();
+  assert.equal(doc.getElementById('tstatPlanCoolHint').hidden,false,'the window points heat-only houses to the switch');
+  assert.equal(rows()[0].querySelector('[name=cool]').type,'number');
+  dialog.querySelector('[data-tstat-plan-close]').click();
+  const cooling=doc.querySelector('#thermostatSettingsPanel [data-tstat-cooling="1001"]');
+  assert.ok(cooling.checked); assert.match(doc.getElementById('thermostatSettingsPanel').textContent,/Downstairs has air conditioning.*Upstairs has air conditioning/s);
+  cooling.checked=false; cooling.dispatchEvent(new w.Event('change',{bubbles:true})); await settle();
+  assert.match(doc.getElementById('notice').textContent,/^Downstairs: heat only\. Cool and Auto are hidden\. \(preview\)$/);
+  assert.deepEqual([...card('1001').querySelectorAll('[data-tstat-mode]')].map(b => b.dataset.tstatMode),['heat','off']);
+  assert.equal(card('1002').querySelectorAll('[data-tstat-mode]').length,4,'only that thermostat');
+  card('1001').querySelector('[data-tstat-plan]').click();
+  assert.equal(rows()[0].querySelector('[name=cool]').type,'hidden','no Cool to');
+  assert.equal(doc.getElementById('tstatPlanCoolHint').hidden,true);
+  rows()[0].querySelector('[name=heat]').value='75'; await submit();
+  assert.ok(!dialog.open,'a heating temperature above the hidden cooling one is fine'); assert.equal(error.textContent,'');
+  assert.equal(doc.querySelector('#thermostatSettingsPanel [data-tstat-cooling="1001"]').checked,false);
+  const back=doc.querySelector('#thermostatSettingsPanel [data-tstat-cooling="1001"]'); back.checked=true; back.dispatchEvent(new w.Event('change',{bubbles:true})); await settle();
+  assert.equal(card('1001').querySelectorAll('[data-tstat-mode]').length,4,'cooling is back');
   const sample=w.sampleThermostats();
   assert.match(w.thermostatHTML(sample,{ schedule:{ 1001:{ on:true, periods:w.defaultPeriods(), problem:'Downstairs is offline. Check its Wi-Fi.' } } }),/has-problem.*⚠️ Downstairs is offline/s,'a change that didn’t go through shows on the card');
+  assert.deepEqual(errors,[]);
+});
+test('Recently added on Today: the newest plans first, under the calendar, and a tap opens one; the Calendar page lists them too', async t => {
+  const {dom,w,doc,errors}=await fixture(); t.after(() => dom.window.close());
+  await settle();
+  const card=doc.querySelector('#view-today .recent-card'), rows=[...card.querySelectorAll('.recent-row')];
+  assert.match(card.querySelector('h2').textContent,/Recently added/);
+  assert.deepEqual(rows.map(r => r.querySelector('.agenda-copy strong').textContent),['Dentist','Lunch with friends','A weekend away'],'newest first');
+  assert.match(rows[0].textContent,/Added (2h ago|yesterday)/,'two hours ago is yesterday just after midnight'); assert.match(rows[1].textContent,/Added (yesterday|\w+day)/); assert.match(rows[2].textContent,/All day/);
+  assert.ok(doc.querySelector('#view-today .home-calendar').compareDocumentPosition(card) & w.Node.DOCUMENT_POSITION_FOLLOWING,'the calendar stays first');
+  rows[0].click(); await settle();
+  assert.equal(doc.getElementById('modalBackdrop').classList.contains('hidden'),false); assert.equal(doc.getElementById('evtTitle').value,'Dentist');
+  doc.getElementById('modalClose').click();
+  assert.match(doc.getElementById('updatesList').textContent,/Dentist.*Added (2h ago|yesterday).*Lunch with friends.*A weekend away/s,'the Calendar page panel matches');
   assert.deepEqual(errors,[]);
 });
 test('birthdays from Contacts show on Today and in Settings, and the calendar switch hides them', async t => {

@@ -23,6 +23,7 @@ import { demoMealStore } from './demo.js';
 import { initReminders } from './reminders-settings.js';
 import { initSleepSound } from './sleep-sound-settings.js';
 import { initFlights } from './flights.js';
+import { initRecentEvents } from './recent-events.js';
 
 const describe = error => String(error?.code || error?.name || 'error').replace(/^[a-z]+\//, '');
 
@@ -42,7 +43,7 @@ export function startParts(parts, onFailure = () => {}) {
 }
 
 // Every part after the calendar and the household lists, in the order they start.
-export function featureParts({ app = null, db = null, demo = false, startUpgrades, calendarChanged, bathChanged, getEvents = () => [] }) {
+export function featureParts({ app = null, db = null, demo = false, startUpgrades, calendarChanged, bathChanged, getEvents = () => [], getDocs = () => [], openEvent = () => {} }) {
   const sampleHunches = [{ text:'She sleeps longer on bath nights', factor:'bath', outcome:'nightLength', direction:'more' }, { text:'She’s fussier on days Hubert sits on her play mat' }];
   const sampleHealth = () => ['huckleberry', 'publix', 'email'].map(service => ({ service, lastOk:new Date(Date.now() - 20 * 60000).toISOString(), problem:null }));
   return [
@@ -65,6 +66,7 @@ export function featureParts({ app = null, db = null, demo = false, startUpgrade
     ['Reminders', () => initReminders(app, { demo })],
     ['Sleep sound', () => initSleepSound(app, { demo })],
     ['Flights', () => initFlights(app, { demo, store:demo ? null : flightStore(db), getEvents })],
+    ['Recently added', () => initRecentEvents({ getDocs, openEvent })],
     ['Connections', () => initHealth({ store:demo ? memoryHealthStore(sampleHealth()) : healthStore(db) })]
   ];
 }

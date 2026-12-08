@@ -228,3 +228,20 @@ test('our schedule when TCC can’t take it: an offline thermostat gets a few sp
   await home.connect('uid-1', { email:'a@b.co', password:'changed' });
   assert.deepEqual(await home.watch(), { applied:1, failed:0 }, 'reconnected: the current time is sent again');
 });
+
+test('a heat-only house: turning cooling off hides Cool and Auto everywhere, and schedules only need a heating temperature', async () => {
+  const fake = tcc(), { db, home } = service(fake);
+  await home.connect('uid-1', { email:'a@b.co', password:'right' });
+  const first = (await home.snapshot()).thermostats[0];
+  assert.deepEqual([first.modes, first.canCool, first.coolingOff], [['heat', 'cool', 'auto', 'off'], true, undefined]);
+  const off = await home.setCooling('uid-1', '123456', false);
+  assert.deepEqual([off.thermostat.modes, off.thermostat.coolingOff, off.thermostat.canCool], [['heat', 'off'], true, true]);
+  assert.deepEqual((await home.snapshot()).thermostats[0].modes, ['heat', 'off'], 'the cached reading');
+  assert.deepEqual((await home.snapshot({ force:true })).thermostats[0].modes, ['heat', 'off'], 'and a fresh one');
+  assert.deepEqual(db.docs.get('privateThermostat/home').cache.thermostats[0].modes, ['heat', 'cool', 'auto', 'off'], 'what TCC said is kept as it was');
+  const saved = await home.saveSchedule('uid-1', '123456', { on:true, periods:[{ at:'07:00', days:'all', heat:74, cool:72 }] });
+  assert.deepEqual([saved.thermostat.heat, saved.thermostat.modes], [74, ['heat', 'off']], 'no gap check against a cooling temperature nobody sees');
+  assert.deepEqual((await home.change('123456', { heat:71 })).thermostat.modes, ['heat', 'off']);
+  assert.deepEqual((await home.setCooling('uid-1', '123456', true)).thermostat.modes, ['heat', 'cool', 'auto', 'off'], 'back on');
+  await assert.rejects(home.setCooling('uid-1', '999', false), error => error.code === 'not-found');
+});
