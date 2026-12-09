@@ -1120,6 +1120,22 @@ test('Flights in preview: the Today card, Now & Next, quick add, an event’s de
   assert.deepEqual(errors,[]);
 });
 
+test('the menu opens every page at its top, and tapping the page you are on goes back up', async t => {
+  const {dom,w,doc,errors}=await fixture(); t.after(() => dom.window.close());
+  const main=doc.querySelector('.house-main'), page=doc.scrollingElement || doc.documentElement;
+  const down=() => { main.scrollTop=1500; page.scrollTop=1500; };
+  for (const view of ['settings','frankie','life','devices','calendar','today']) {
+    down(); doc.querySelector(`.house-nav [data-view="${view}"]`).click();
+    assert.deepEqual([main.scrollTop, page.scrollTop], [0, 0], `${view} opens at the top`);
+  }
+  down(); doc.querySelector('.house-nav [data-view="today"]').click();
+  assert.equal(main.scrollTop, 0, 'tapping Today on Today goes back to the top');
+  // Switching tabs inside Life keeps your place (it's the same page).
+  doc.querySelector('.house-nav [data-view="life"]').click(); main.scrollTop=300;
+  doc.querySelector('[data-life-tab="groceries"]').click(); assert.equal(main.scrollTop, 300);
+  assert.deepEqual(errors,[]);
+});
+
 test('Settings search narrows the cards, and ⌘K or a link opens Settings at one card', async t => {
   const {dom,w,doc,errors}=await fixture(); t.after(() => dom.window.close());
   const view=doc.getElementById('view-settings'), input=doc.getElementById('settingsSearch'), count=doc.getElementById('settingsSearchCount'), empty=doc.getElementById('settingsEmpty');

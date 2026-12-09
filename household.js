@@ -28,15 +28,26 @@ export function showNotice(message, action) {
   if (action) { const b = document.createElement('button'); b.textContent = action.label; b.onclick = () => { el.classList.add('hidden'); Promise.resolve(action.run()).catch(e => showNotice(e.message)); }; el.append(b); }
   clearTimeout(noticeTimer); noticeTimer = setTimeout(() => el.classList.add('hidden'), action ? 14000 : 6500);
 }
+// Back to the top of the page: phones scroll the main column, computers the whole page.
+// A new page jumps there; tapping the page you're on glides there (like an iPhone tab bar).
+export function scrollPageTop(smooth = false) {
+  const glide = smooth && !globalThis.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+  for (const el of new Set([document.scrollingElement || document.documentElement, document.querySelector('.house-main')])) {
+    if (!el || !el.scrollTop) continue;
+    if (glide && typeof el.scrollTo === 'function') el.scrollTo({ top:0, behavior:'smooth' }); else el.scrollTop = 0;
+  }
+}
 export function showView(view) {
   if (Object.hasOwn(LIFE_TABS, view)) { showLifeTab(LIFE_TABS[view]); view = 'life'; }
   if (!Object.hasOwn(titles, view)) view = 'today';
+  const changed = view !== activeView;
   activeView = view;
   document.body.dataset.view = view; // phones hide repeated header pieces outside Today (mobile.css)
   document.querySelectorAll('.house-view').forEach(el => el.classList.toggle('hidden', el.id !== `view-${view}`));
   document.querySelectorAll('[data-view]').forEach(el => { el.classList.toggle('active', el.dataset.view === view); if (el.dataset.view === view) el.setAttribute('aria-current', 'page'); else el.removeAttribute('aria-current'); });
   $('viewTitle').textContent = titles[view];
   history.replaceState(null, '', `${location.pathname}${location.search}#${view === 'life' && lifeTab !== 'todos' ? lifeTab : view}`);
+  if (changed) scrollPageTop();                   // every page opens at its top, not where the last one was
   if (['calendar','today','life'].includes(view)) requestAnimationFrame(() => viewChanged?.(view));
 }
 function tick() {
@@ -50,7 +61,7 @@ export function initHousehold(options) {
   getEventRecords=options.getEventRecords || (()=>[]);saveEventChecklist=options.saveEventChecklist;editEventChecklist=options.editEventChecklist;
   store = options.store; openEvent = options.openEvent; newEvent = options.newEvent; viewChanged = options.viewChanged;
   store.subscribe(next => { items = next; render(); window.dispatchEvent(new Event('hh:items')); }, (message, error = false) => { $('houseDataStatus').textContent = message; if (error) showNotice(message); });
-  document.querySelectorAll('[data-view]').forEach(b => b.addEventListener('click', () => showView(b.dataset.view)));
+  document.querySelectorAll('[data-view]').forEach(b => b.addEventListener('click', () => { if (b.dataset.view === activeView) scrollPageTop(true); showView(b.dataset.view); }));
   document.querySelectorAll('[data-go]').forEach(b => b.addEventListener('click', () => showView(b.dataset.go)));
   document.querySelectorAll('[data-life-tab]').forEach(b => b.addEventListener('click', () => showView(b.dataset.lifeTab)));
   document.querySelector('.life-tabs')?.addEventListener('keydown', e => {
