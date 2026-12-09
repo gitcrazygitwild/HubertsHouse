@@ -14,7 +14,7 @@ function fakeDb() {
 function fakeSonos() {
   const calls = [], volumes = { nursery:12, kitchen:35, living:30 };
   let groups = [{ id:'g-nursery', coordinatorId:'nursery', playerIds:['nursery'] }, { id:'g-kitchen', coordinatorId:'kitchen', playerIds:['kitchen', 'living'] }];
-  let playing = null;
+  let playing = null; const byGroup = {};              // byGroup: what one group shows instead
   const api = async (path, { method = 'GET', body } = {}) => {
     calls.push([method, path, body]);
     if (path === '/households') return { households:[{ id:'hh1' }] };
@@ -27,11 +27,12 @@ function fakeSonos() {
     }
     if ((m = /^\/groups\/(.+)\/playbackSession$/.exec(path))) return { sessionId:`s-${decodeURIComponent(m[1])}`, sessionCreated:true };
     if ((m = /^\/playbackSessions\/(.+)\/playbackSession\/loadStreamUrl$/.exec(path))) { playing = { name:body.stationMetadata.name, url:body.streamUrl }; return {}; }
+    if ((m = /^\/groups\/(.+)\/playbackMetadata$/.exec(path)) && byGroup[decodeURIComponent(m[1])]) return byGroup[decodeURIComponent(m[1])];
     if (/\/playbackMetadata$/.test(path)) return playing ? { container:{ name:playing.name, type:'station' }, currentItem:{ track:{ name:playing.name, mediaUrl:playing.url } } } : {};
     if (/\/playback\/pause$/.test(path)) { playing = null; return {}; }
     throw new Error(`unexpected ${method} ${path}`);
   };
-  return { api, calls, volumes, groups:() => groups, setPlaying:p => { playing = p; } };
+  return { api, calls, volumes, groups:() => groups, setPlaying:p => { playing = p; }, setGroups:g => { groups = g; }, showOn:(id, meta) => { byGroup[id] = meta; } };
 }
 const T0 = Date.parse('2026-12-02T19:30:00-05:00');
 
@@ -183,6 +184,49 @@ test('reconcile runs the plan against Sonos and never throws', async () => {
   assert.match((await broken.read()).state.lastError, /Connect Sonos/);
   assert.equal(playingHush({ container:{ name:'Hush · Hubert’s House' } }), true);
   assert.equal(playingHush({ container:{ name:'Morning Jazz' }, currentItem:{ track:{ name:'So What' } } }), false);
+});
+
+test('music put on the Sonos, even paused, replaces Hush: Play and the next sleep start it again, and that sleep doesn’t', async () => {
+  const db = fakeDb(), sonos = fakeSonos(); let t = T0;
+  const sound = createSleepSound({ db, sonos:async () => sonos.api, streamBase:'https://fn.example/sleepStream', now:() => t, wait:async () => {} });
+  const loads = () => sonos.calls.filter(c => c[1].endsWith('/loadStreamUrl')).length, looks = () => sonos.calls.filter(c => c[1].endsWith('/playbackMetadata')).length;
+  const jazz = { name:'Morning Jazz', url:'https://radio.example/jazz' };
+  // Played by hand in the evening, then someone puts music on and pauses it.
+  await sound.start({ by:'manual' }); assert.equal(loads(), 1);
+  t += 40 * 60000; sonos.setPlaying(jazz);
+  const again = await sound.start({ by:'manual' });
+  assert.equal(again.started, true, 'Play starts Hush again instead of saying it’s already playing'); assert.equal(loads(), 2);
+  assert.equal((await sound.read()).state.stoppedBy, undefined, 'a fresh state for the new start');
+  await sound.stop({ by:'manual' });
+  // A nap starts Hush; music replaces it during that nap.
+  t += 3600000; const nap = { active:true, uuid:'nap1', start:new Date(t).toISOString() };
+  await sound.reconcile(nap); assert.equal(loads(), 3); assert.equal((await sound.read()).state.playing, true);
+  t += 60000; let before = looks(); await sound.reconcile(nap);
+  assert.equal(looks(), before + 1, 'while it plays, the watch looks at the speakers');
+  t += 30000; before = looks(); await sound.reconcile(nap);
+  assert.equal(looks(), before, 'at most every 100 seconds');
+  t += 5 * 60000; sonos.setPlaying(jazz); await sound.reconcile(nap);
+  const state = (await sound.read()).state;
+  assert.equal(state.playing, false, 'Hush counts as stopped once music replaced it'); assert.equal(state.stoppedBy, 'replaced');
+  assert.equal(loads(), 3, 'that nap doesn’t take the speakers back from the music');
+  const light = await sound.light();
+  assert.equal(light.state.playing, false, 'Today’s button goes back to Play'); assert.equal(light.state.replaced, true);
+  before = sonos.calls.length; t += 5 * 60000; await sound.reconcile({ active:false, uuid:'nap1' });
+  assert.ok(!sonos.calls.slice(before).some(c => c[1].endsWith('/pause') || c[1].endsWith('/playerVolume')), 'waking leaves the music alone');
+  t += 3600000; await sound.reconcile({ active:true, uuid:'nap2', start:new Date(t).toISOString() });
+  assert.equal(loads(), 4, 'the next sleep starts Hush again'); assert.equal((await sound.read()).state.playing, true);
+});
+test('music on only some of the speakers leaves Hush playing on the rest', async () => {
+  const db = fakeDb(), sonos = fakeSonos(); let t = T0;
+  const sound = createSleepSound({ db, sonos:async () => sonos.api, streamBase:'https://fn.example/sleepStream', now:() => t, wait:async () => {} });
+  await sound.start({ by:'manual' });
+  // The kitchen is taken out of the Hush group for music; the others still play Hush.
+  sonos.setGroups([{ id:'g-nursery+kitchen+living', coordinatorId:'nursery', playerIds:['nursery', 'living'] }, { id:'g-k2', coordinatorId:'kitchen', playerIds:['kitchen'] }]);
+  sonos.showOn('g-k2', { container:{ name:'Morning Jazz' }, currentItem:{ track:{ name:'So What', mediaUrl:'https://radio.example/jazz' } } });
+  t += 5 * 60000;
+  assert.equal((await sound.start({ by:'manual' })).already, true, 'Hush still plays in the nursery');
+  await sound.reconcile({ active:false, uuid:'x' });
+  assert.equal((await sound.read()).state.playing, true);
 });
 
 test('the stream: a live window that starts with the fade-in, then the cycle forever, with continuous timestamps', () => {

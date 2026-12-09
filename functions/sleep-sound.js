@@ -11,6 +11,9 @@
 // - Volume: changing it in Settings while Hush plays turns the speakers to it right away.
 // - Stop: if Hush is still what's playing, turn it down in two steps, pause, and put the
 //   groups and volumes back. If someone has since played something else, leave it alone.
+// - Replaced: if someone puts music on the speakers (playing or paused), Hush counts as
+//   stopped, so Play and the next sleep start it again. Checked when Play is pressed and,
+//   while it plays, every couple of minutes by the watch job.
 // - Automatic: a sleep timer starting (in Hubert's House, Siri or the Huckleberry app)
 //   starts it once per sleep; the timer stopping stops it. Turning it off by hand during a
 //   sleep keeps it off for the rest of that sleep.
@@ -87,8 +90,27 @@ export function createSleepSound({ db, sonos, streamBase, connected = async () =
     }
     return first;
   }
+  // Has something else replaced Hush? Music from the Sonos app, AirPlay or Spotify takes the
+  // speakers without telling us, and the saved "playing" would then keep Today on "Hush on",
+  // answer Play with "already playing" and stop the next sleep from starting it. Only when
+  // every group with our speakers plays something else (playing or paused); unknown counts as Hush.
+  async function replaced(state, t, api = null) {
+    if (!isPlaying(state, t) || t - (state.startedAt || 0) < 60000 || !state.household) return false;
+    api = api || await sonos();
+    const listing = await api(`/households/${enc(state.household)}/groups`).catch(() => null);
+    const ours = (listing?.groups || []).filter(g => g.playerIds?.some(id => (state.playerIds || []).includes(id)));
+    if (!ours.length) return false;
+    const metas = await Promise.all(ours.map(g => api(`/groups/${enc(g.id)}/playbackMetadata`).catch(() => null)));
+    return metas.every(meta => meta && !playingHush(meta));
+  }
+  // Note that Hush was replaced, leaving the speakers (now someone's music) alone.
+  async function forget(state, t) {
+    const done = { ...state, playing:false, starting:null, stoppedAt:t, stoppedBy:'replaced', checkedAt:t };
+    await save(done); return done;
+  }
+  const CHECK_GAP = 100000;                                  // look at the speakers at most every 100 s
   const publicSeen = seen => seen ? { at:seen.at, active:!!seen.active, why:seen.why || null } : null;
-  const publicState = (state, t) => ({ playing:isPlaying(state, t), startedAt:state.startedAt || null, by:state.by || null, speakers:state.playerIds?.length || 0, volume:state.volume ?? null, lastError:state.lastError || null, stoppedAt:state.stoppedAt || null });
+  const publicState = (state, t) => ({ playing:isPlaying(state, t), startedAt:state.startedAt || null, by:state.by || null, speakers:state.playerIds?.length || 0, volume:state.volume ?? null, lastError:state.lastError || null, stoppedAt:state.stoppedAt || null, replaced:state.stoppedBy === 'replaced' });
   // Every speaker in the group to this volume; if Sonos refuses them one by one, the group
   // volume instead. Returns how many speakers took it (players with a fixed volume never do).
   async function applyVolume(api, groupId, ids, volume) {
@@ -101,6 +123,7 @@ export function createSleepSound({ db, sonos, streamBase, connected = async () =
   // timer: the sleep it plays for (stops when that sleep ends), or none for a plain manual start.
   async function start({ by = 'manual', timer = null } = {}) {
     const t = now();
+    { const { state } = await read(); if (await replaced(state, t).catch(() => false)) await forget(state, t); }
     // One start at a time, even if two phones ask at once.
     const claimed = await db.runTransaction(async tx => {
       const data = (await tx.get(ref)).data() || {}, state = data.state || {};
@@ -219,7 +242,12 @@ export function createSleepSound({ db, sonos, streamBase, connected = async () =
       if (!timer) return null;
       let why = null;
       try {
-        const { settings, state } = await read(), choice = decide(timer, settings, state, now());
+        let { settings, state } = await read(); const t = now();
+        if (isPlaying(state, t) && !(t - (state.checkedAt || 0) < CHECK_GAP)) {
+          if (await replaced(state, t).catch(() => false)) state = await forget(state, t);
+          else await save({ ...state, checkedAt:t }).catch(() => {});
+        }
+        const choice = decide(timer, settings, state, t);
         why = choice.why;
         if (choice.action === 'start') return await start({ by:'auto', timer });
         if (choice.action === 'stop') return await stop({ by:'auto' });
