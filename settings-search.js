@@ -103,17 +103,21 @@ function initSectionBar(view) {
   view.querySelector('#settingsSearch')?.addEventListener('input', queue);
   // A chip glides to its section (the address bar's #hash picks the page, so no plain links).
   // Cards fill in as they come into view, which can push the section further down on the way,
-  // so it aims again twice as it lands.
+  // so it looks again twice as it lands and follows the section only if the section moved.
+  // The moment you touch, scroll or press a key, it stops and leaves the page to you.
   let landing = 0;
+  const letGo = () => { if (!landing) return; clearTimeout(landing); landing = 0; holdUntil = 0; queue(); };
+  for (const type of ['wheel', 'touchstart', 'pointerdown', 'keydown']) document.addEventListener(type, letGo, { capture:true, passive:true });
   const jump = id => {
     const group = document.getElementById(id); if (!group) return;
     current = null; mark(id); holdUntil = Date.now() + 2500;
+    const scroller = scrollerOf(view), page = scroller === document.scrollingElement || scroller === document.documentElement;
+    const placeOf = () => group.getBoundingClientRect().top + scroller.scrollTop - (page ? 0 : scroller.getBoundingClientRect().top); // where it sits in the page
+    let place = placeOf();
     const land = tries => {
-      const scroller = scrollerOf(view), page = scroller === document.scrollingElement || scroller === document.documentElement;
-      const want = (page ? 0 : scroller.getBoundingClientRect().top) + (parseFloat(getComputedStyle(group).scrollMarginTop) || 0);
-      const off = group.getBoundingClientRect().top - want, atEnd = scroller.scrollTop + scroller.clientHeight >= scroller.scrollHeight - 4;
-      if (Math.abs(off) > 8 && !(off > 0 && atEnd)) group.scrollIntoView?.({ behavior:'smooth', block:'start' });
-      if (tries > 0) landing = setTimeout(() => land(tries - 1), 650); else { holdUntil = 0; queue(); }
+      const now = placeOf();
+      if (Math.abs(now - place) > 8) { place = now; group.scrollIntoView?.({ behavior:'smooth', block:'start' }); }
+      if (tries > 0) landing = setTimeout(() => land(tries - 1), 650); else { landing = 0; holdUntil = 0; queue(); }
     };
     clearTimeout(landing); group.scrollIntoView?.({ behavior:'smooth', block:'start' });
     landing = setTimeout(() => land(2), 700);
