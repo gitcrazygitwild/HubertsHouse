@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { JSDOM } from 'jsdom';
-import { settingsIndex, matchesSetting, findSettings, searchWords } from '../settings-search.js';
+import { settingsIndex, matchesSetting, findSettings, searchWords, currentSection } from '../settings-search.js';
 
 const page = async () => new JSDOM(await readFile(new URL('../index.html', import.meta.url), 'utf8')).window.document;
 
@@ -45,4 +45,14 @@ test('searching Settings: titles, eyebrows, other names people use, and every wo
   assert.deepEqual(ids('air conditioning'), ['thermostatSettings']);
   assert.equal(matchesSetting(flights, 'flight zebra'), false, 'every word has to match');
   assert.equal(matchesSetting(flights, 'Ãirport'.replace('Ã', 'a')), true);
+});
+
+test('the section bar follows the page: the section whose top has passed the bar, the last at the very end', () => {
+  const at = (...tops) => tops.map((top, i) => ({ id:`s${i}`, top, height:top === null ? 0 : 400 })).map(s => s.top === null ? { ...s, top:0 } : s);
+  assert.equal(currentSection(at(120, 600, 1200), 100), 's0', 'before any has passed: the first');
+  assert.equal(currentSection(at(-900, 80, 700), 100), 's1');
+  assert.equal(currentSection(at(-2000, -900, -10), 100), 's2');
+  assert.equal(currentSection(at(-900, 60, 300), 100, true), 's2', 'scrolled to the bottom: the last, even if short');
+  assert.equal(currentSection(at(-900, null, 50), 100), 's2', 'a section hidden by search is skipped');
+  assert.equal(currentSection([], 100), null);
 });

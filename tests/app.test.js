@@ -1126,6 +1126,11 @@ test('Settings search narrows the cards, and ⌘K or a link opens Settings at on
   const shown=() => [...view.querySelectorAll('.settings-card')].filter(c => !c.classList.contains('is-filtered-out')).map(c => c.id);
   const type=text => { input.value=text; input.dispatchEvent(new w.Event('input',{bubbles:true})); };
   doc.querySelector('[data-view="settings"]').click();
+  // The section bar marks where you are: the first section to start, and a tapped chip at once.
+  const current=() => [...view.querySelectorAll('.settings-jump [aria-current="true"]')].map(a => a.dataset.settingsJump);
+  assert.deepEqual(current(),['settingsFrankie']);
+  view.querySelector('[data-settings-jump="settingsDevices"]').click();
+  assert.deepEqual(current(),['settingsDevices']); assert.ok(view.querySelector('[data-settings-jump="settingsDevices"]').classList.contains('is-current'));
   type('dark mode'); assert.deepEqual(shown(),['appearanceSettings']); assert.equal(count.textContent,'1 match');
   assert.ok(doc.getElementById('settingsFrankie').classList.contains('is-filtered-out'),'groups with no matches hide');
   assert.ok(view.querySelector('[data-settings-jump="settingsFrankie"]').classList.contains('is-filtered-out'),'and so do their chips');
@@ -1215,7 +1220,8 @@ test('the sleep sound: a Hush button on Today and a settings card with every spe
   const mini = doc.getElementById('babyHushPanel');
   assert.equal(mini.hidden, false, 'starting opens the little Hush panel'); assert.match(mini.textContent, /volume 20/);
   mini.querySelector('[data-hush-mini="up"]').click(); mini.querySelector('[data-hush-mini="up"]').click();
-  assert.match(mini.textContent, /volume 30/, 'two taps louder, shown at once');
+  assert.match(mini.textContent, /volume 24/, 'two taps louder (2 each, like the Sonos app), shown at once');
+  mini.querySelector('[data-hush-mini="down"]').click(); assert.match(mini.textContent, /volume 22/, '22 is one tap from 20');
   button.click(); assert.equal(mini.hidden, true, 'tapping Hush again closes it'); button.click(); assert.equal(mini.hidden, false);
   mini.querySelector('[data-hush-mini="stop"]').click(); await settle();
   assert.equal(button.getAttribute('aria-pressed'), 'false'); assert.equal(mini.hidden, true);
@@ -1229,6 +1235,8 @@ test('the sleep sound: a Hush button on Today and a settings card with every spe
   const now = Date.parse('2026-12-03T14:00:00');
   assert.equal(w.nowPlayingText({ playing:false, replaced:true }, { at:now - 60000, active:true, why:'once' }, now), 'Off: music took over the Sonos, so it stays off for the rest of this sleep. Play now brings Hush back.');
   assert.equal(w.nowPlayingText({ playing:false, replaced:true }, { at:now - 60000, active:false, why:'awake' }, now), 'Off: music took over the Sonos. Play now brings Hush back.');
+  assert.equal(w.nowPlayingText({ playing:false, stoppedBy:'paused' }, { at:now - 60000, active:false, why:'awake' }, now), 'Off: Hush was paused on the Sonos (in the Sonos app or on a speaker). Play now starts it again.');
+  assert.match(w.nowPlayingText({ playing:false, stoppedBy:'idle', stoppedAt:now - 120000 }, { at:now - 60000, active:true, why:'once' }, now), /^Off: the Sonos stopped playing Hush by .*, so it stays off for the rest of this sleep\. Play now starts it again\.$/);
   assert.equal(w.nowPlayingText({ playing:false }, { at:now - 60000, why:'skipped' }, now), 'Off right now. It was stopped by hand during this sleep, so it stays off until her next one.');
   assert.match(w.nowPlayingText({ playing:false }, { at:now - 3600000, why:'awake' }, now), /^Off right now\. Huckleberry shows no sleep timer running\. Last heard from Huckleberry at /);
   assert.equal(w.nowPlayingText({ playing:false, lastError:'Sonos didn’t answer (503). Are the speakers online?' }, { at:now - 60000, active:true, why:'failed' }, now), 'Last try didn’t work: Sonos didn’t answer (503). Are the speakers online? It tries again every couple of minutes while she sleeps.');

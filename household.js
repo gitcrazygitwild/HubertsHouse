@@ -83,11 +83,7 @@ export function initHousehold(options) {
   $('resetTaskFilters').addEventListener('click', () => { taskFocus = 'all'; $('taskSearch').value = ''; render(); });
   $('houseOwner').addEventListener('change', render); $('showCompleted').addEventListener('change', render);
   $('quickEvent').addEventListener('click', () => newEvent());
-  // Settings: the section chips scroll to their group (the address bar's #hash picks the page, so no plain links).
-  document.querySelector('.settings-jump')?.addEventListener('click', event => {
-    const chip = event.target.closest('[data-settings-jump]'); if (!chip) return;
-    event.preventDefault(); $(chip.dataset.settingsJump)?.scrollIntoView?.({ behavior:'smooth', block:'start' });
-  });
+  // Settings: the section chips and search (settings-search.js).
   initSettingsSearch({ showView });
   monitor = initMonitor({ notice:showNotice, layoutChanged:() => viewChanged?.(activeView) });
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') { tick(); monitor.resume(); } });

@@ -509,10 +509,12 @@ export const sleepStream = onRequest({ region:'us-central1', timeoutSeconds:30, 
   response.send(Buffer.isBuffer(result.body) ? result.body : Buffer.from(result.body)); // a Buffer, so Express adds no charset to the media type Sonos reads
 });
 // Every 2 minutes, while the sleep sound is on automatic (or playing) and Sonos is connected:
-// one read of Frankie's sleep timer, so a sleep started or stopped in the Huckleberry app
-// turns Hush on or off without anyone opening Hubert's House.
+// a look at the speakers while Hush plays (paused or replaced? volume changed?), even if
+// Huckleberry doesn't answer, then one read of Frankie's sleep timer, so a sleep started or
+// stopped in the Huckleberry app turns Hush on or off without anyone opening Hubert's House.
 export const sleepSoundWatch = onSchedule({ schedule:'*/2 * * * *', timeZone:HOUSE_TZ, region:'us-central1', secrets:[encryptionKey], timeoutSeconds:90, memory:'256MiB', cpu:'gcf_gen1', maxInstances:1, retryCount:0 }, async () => {
   if (!(await sleepSound.watching().catch(() => false))) return;
+  await withinTime(sleepSound.check(), 20000).catch(() => null);
   const [uid] = await activeMembers(); if (!uid) return;
   await withinTime(huckleberryHandler(uid, { action:'timer' }), 75000).catch(() => null);
 });
