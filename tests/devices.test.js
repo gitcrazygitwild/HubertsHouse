@@ -92,7 +92,7 @@ test('tokens refresh shortly before they expire, and the new ones are saved', as
   await home.devices('sonos'); assert.equal(tokenCalls, 1);
   assert.equal(calls.at(-1).headers.authorization, 'Bearer OLD');
   clock.t += 3599000; // one second before expiry
-  assert.deepEqual(await home.devices('sonos'), { household:null, groups:[], favorites:[] });
+  assert.deepEqual(await home.devices('sonos'), { household:null, groups:[], favorites:[], playlists:[] });
   assert.equal(tokenCalls, 2); assert.equal(calls.at(-1).headers.authorization, 'Bearer NEW');
   const tokens = decryptCredential(db.docs.get('privateSmartHome/sonos').tokens, KEY, 'smart-home:sonos');
   assert.equal(tokens.accessToken, 'NEW'); assert.equal(tokens.refreshToken, 'R1', 'keeps the refresh token when none is returned');
@@ -119,16 +119,33 @@ test('Sonos groups show what is playing; commands map to the Control API', async
   const { fetch } = fakeFetch([
     [/households$/, json(200, { households:[{ id:'HH1' }] })],
     [/HH1\/groups$/, json(200, { groups:[{ id:'G:1', name:'Kitchen', playbackState:'PLAYBACK_STATE_PLAYING' }] })],
-    [/HH1\/favorites$/, json(200, { items:[{ id:'7', name:'Lullabies' }] })],
+    [/HH1\/favorites$/, json(200, { items:[{ id:'7', name:'Lullabies', imageUrl:'https://i.scdn.co/image/abc', service:{ name:'Spotify', id:'9' } }, { id:'8', name:'NPR', imageUrl:'http://insecure.example/npr.png' }] })],
+    [/HH1\/playlists$/, json(200, { playlists:[{ id:'P1', name:'Dinner party', trackCount:42 }] })],
     [/groupVolume$/, json(200, { volume:22, muted:false })],
     [/playbackMetadata$/, json(200, { container:{ name:'Jazz' }, currentItem:{ track:{ name:'So What', artist:{ name:'Miles Davis' }, imageUrl:'http://insecure.example/a.jpg' } } })]
   ]);
   const result = await sonosDevices({ accessToken:'S' }, { fetch });
-  assert.deepEqual(result, { household:'HH1', favorites:[{ id:'7', name:'Lullabies' }], groups:[{ id:'G:1', name:'Kitchen', playing:true, volume:22, muted:false, track:{ name:'So What', artist:'Miles Davis', image:null }, source:'Jazz' }] });
+  assert.deepEqual(result, { household:'HH1', favorites:[{ id:'7', name:'Lullabies', image:'https://i.scdn.co/image/abc', service:'Spotify' }, { id:'8', name:'NPR', image:null, service:'' }], playlists:[{ id:'P1', name:'Dinner party', tracks:42 }], groups:[{ id:'G:1', name:'Kitchen', playing:true, volume:22, muted:false, track:{ name:'So What', artist:'Miles Davis', image:null }, source:'Jazz' }] });
   assert.deepEqual(sonosCommand({ type:'toggle', target:'G:1' }), { path:'/groups/G%3A1/playback/togglePlayPause', body:{} });
   assert.deepEqual(sonosCommand({ type:'volume', target:'G:1', level:30 }).body, { volume:30 });
   assert.deepEqual(sonosCommand({ type:'favorite', target:'G:1', favorite:'7' }).body, { favoriteId:'7', playOnCompletion:true });
+  assert.deepEqual(sonosCommand({ type:'playlist', target:'G:1', playlist:'P1' }), { path:'/groups/G%3A1/playlists', body:{ playlistId:'P1', playOnCompletion:true, action:'REPLACE' } });
+  assert.throws(() => sonosCommand({ type:'playlist', target:'G:1', playlist:'../x' }), /no longer available/);
   assert.throws(() => sonosCommand({ type:'volume', target:'G:1', level:101 }), /0 to 100/);
+});
+
+test('an old, empty Sonos household listed first is skipped, so the speakers and music still show', async () => {
+  const { fetch, calls } = fakeFetch([
+    [/households$/, json(200, { households:[{ id:'OLD' }, { id:'HH2' }] })],
+    [/OLD\/groups$/, json(200, { groups:[], players:[] })],
+    [/HH2\/groups$/, json(200, { groups:[{ id:'G:2', name:'Nursery', playbackState:'PLAYBACK_STATE_PAUSED' }] })],
+    [/HH2\/favorites$/, json(200, { items:[{ id:'1', name:'Lullabies' }] })],
+    [/groupVolume$/, json(200, { volume:12 })], [/playbackMetadata$/, json(200, {})]
+  ]);
+  const result = await sonosDevices({ accessToken:'S' }, { fetch });
+  assert.equal(result.household, 'HH2'); assert.deepEqual(result.groups.map(g => g.name), ['Nursery']);
+  assert.deepEqual(result.favorites.map(f => f.name), ['Lullabies']); assert.deepEqual(result.playlists, [], 'no playlists listed is fine');
+  assert.ok(!calls.some(c => /OLD\/favorites/.test(c.url)), 'the empty one isn’t asked for music');
 });
 
 test('a Sonos refusal says Sonos’s reason, and a plain outage still asks if the speakers are online', async () => {
@@ -170,7 +187,9 @@ test('panels and Settings explain what to do when not connected', () => {
   const hue = view.hueHTML(view.sampleHue());
   assert.match(hue, /2 of 4 rooms on/); assert.match(hue, /Movie night/); assert.equal((hue.match(/data-hue-power/g) || []).length, 4);
   const sonos = view.sonosHTML(view.sampleSonos());
-  assert.match(sonos, /Here Comes the Sun/); assert.match(sonos, /Play a favorite/); assert.match(sonos, /aria-label="Pause"/);
+  assert.match(sonos, /Here Comes the Sun/); assert.match(sonos, /Play music/); assert.match(sonos, /aria-label="Pause"/);
+  assert.match(view.sonosHTML({ connected:true, groups:[{ id:'g', name:'Nursery' }], favorites:[], playlists:[] }), /No favorites yet\.[\s\S]*Add to Sonos Favorites/, 'how to add music when there is none');
+  assert.ok(!/<script|javascript:/i.test(view.sonosHTML({ connected:true, groups:[{ id:'g', name:'N' }], favorites:[{ id:'1', name:'<script>x</script>', image:'javascript:alert(1)' }] })), 'names are escaped; only server-checked https images are used');
   const fresh = view.deviceSettingsHTML({ hue:{}, sonos:{ appSaved:true }, redirectUri:'https://x.test/smartHomeAuth' });
   assert.match(fresh, /Add new Hue Remote API app/); assert.match(fresh, /Connect Sonos/); assert.match(fresh, /value="https:\/\/x.test\/smartHomeAuth"/);
   assert.ok(!/<script/i.test(view.hueHTML({ connected:true, rooms:[{ id:'r', groupId:'g', name:'<script>x</script>', on:true, brightness:5, scenes:[] }] })));

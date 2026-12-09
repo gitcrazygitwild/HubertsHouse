@@ -36,7 +36,9 @@ export function initDevices(app, { demo = false } = {}) {
   let saved = loadLinks(), status = demo ? sampleDeviceStatus() : null, hue = demo ? sampleHue() : { loading:true }, sonos = demo ? sampleSonos() : { loading:true };
   let last = 0, timer = null, busy = false; const openSetup = {};
   const drawLauncher = () => renderHTML($('deviceLauncher'), launcherHTML(deviceTiles(saved)));
-  const drawPanels = () => { renderHTML($('huePanel'), hueHTML(hue)); renderHTML($('sonosPanel'), sonosHTML(sonos)); };
+  // The room the music picker plays in, remembered on this device.
+  const ROOM_KEY = 'hh_sonos_room', savedRoom = () => { try { return localStorage.getItem(ROOM_KEY) || ''; } catch { return ''; } };
+  const drawPanels = () => { renderHTML($('huePanel'), hueHTML(hue)); renderHTML($('sonosPanel'), sonosHTML({ ...sonos, room:savedRoom() })); };
   const drawSettings = () => { const root = $('devicesSettingsPanel'); if (root) renderHTML(root, deviceSettingsHTML(status, { demo, open:openSetup })); };
 
   // After Hue or Sonos sends the browser back from their sign-in page.
@@ -79,6 +81,12 @@ export function initDevices(app, { demo = false } = {}) {
     else if (target.hasAttribute('data-devices-refresh')) { hue = hue.connected ? { loading:true } : hue; sonos = sonos.connected ? { loading:true } : sonos; drawPanels(); refresh(true); }
     else if (target.dataset.hueAll) { const on = (hue.rooms || []).filter(item => item.on); on.forEach(item => control('hue', { type:'power', target:item.groupId, on:false }, () => { item.on = false; })); }
     else if (target.dataset.hueScene) { const item = hue.rooms?.find(r => r.id === target.dataset.room); control('hue', { type:'scene', target:target.dataset.hueScene }, () => { if (item) item.on = true; }); showNotice(`${target.textContent} in the ${item?.name.toLowerCase() || 'room'}.`); }
+    else if (target.dataset.sonosPick) {
+      const where = view.querySelector('[data-sonos-room]')?.value, item = group(where), kind = target.dataset.sonosPick, name = target.dataset.name;
+      if (!where) return;
+      control('sonos', { type:kind, target:where, [kind]:target.dataset.id }, () => { if (item) { item.playing = true; item.source = name; } });
+      showNotice(`Playing ${name} in ${item?.name || 'that room'}.`);
+    }
     else if (target.dataset.sonos) { const item = group(target.dataset.group); control('sonos', { type:target.dataset.sonos, target:target.dataset.group }, target.dataset.sonos === 'toggle' && item ? () => { item.playing = !item.playing; } : null); }
   });
   view.addEventListener('change', event => {
@@ -86,7 +94,7 @@ export function initDevices(app, { demo = false } = {}) {
     if (input.dataset.huePower) { const item = room(input.dataset.huePower); control('hue', { type:'power', target:input.dataset.huePower, on:input.checked }, () => { if (item) item.on = input.checked; }); }
     else if (input.dataset.hueDim) { const item = room(input.dataset.hueDim), level = Number(input.value); control('hue', { type:'brightness', target:input.dataset.hueDim, level }, () => { if (item) { item.on = true; item.brightness = level; } }); }
     else if (input.dataset.sonosVolume) { const item = group(input.dataset.sonosVolume), level = Number(input.value); control('sonos', { type:'volume', target:input.dataset.sonosVolume, level }, () => { if (item) item.volume = level; }); }
-    else if (input.dataset.sonosFavorite && input.value) { const item = group(input.dataset.sonosFavorite), name = input.selectedOptions[0]?.textContent; control('sonos', { type:'favorite', target:input.dataset.sonosFavorite, favorite:input.value }, () => { if (item) { item.playing = true; item.source = name; } }); showNotice(`Playing ${name} on ${item?.name || 'Sonos'}.`); }
+    else if (input.hasAttribute('data-sonos-room')) { try { localStorage.setItem(ROOM_KEY, input.value); } catch {} }
   });
   view.addEventListener('input', event => { const output = event.target.closest('label')?.querySelector('output'); if (output && event.target.type === 'range') output.textContent = event.target.dataset.hueDim ? `${event.target.value}%` : event.target.value; });
 

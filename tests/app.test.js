@@ -525,6 +525,18 @@ test('Devices page: app tiles, Hue rooms and Sonos speakers work in the preview'
   assert.match(doc.getElementById('huePanel').textContent,/0 of 4 rooms on/);
   const kitchen=doc.querySelector('[data-sonos="toggle"][data-group="gk"]'); assert.equal(kitchen.getAttribute('aria-label'),'Pause'); kitchen.click();
   assert.equal(doc.querySelector('[data-sonos="toggle"][data-group="gk"]').getAttribute('aria-label'),'Play');
+  // Play music: favorites (Spotify) and Sonos playlists as tiles, played in the chosen room.
+  const picks=[...doc.querySelectorAll('#sonosPanel [data-sonos-pick]')];
+  assert.deepEqual(picks.map(b => b.querySelector('.sonos-pick-name').textContent),['Lullabies','Sunday Morning Jazz','Discover Weekly','NPR News','Dinner party']);
+  assert.match(picks[0].textContent,/Spotify/); assert.match(picks.at(-1).textContent,/Sonos playlist · 42 songs/);
+  assert.match(doc.getElementById('sonosPanel').textContent,/Add to Sonos Favorites/);
+  const where=doc.querySelector('[data-sonos-room]'); assert.equal(where.value,'gk','the first room when nothing is playing and none was chosen');
+  where.value='gn'; where.dispatchEvent(new w.Event('change',{bubbles:true})); assert.equal(w.localStorage.getItem('hh_sonos_room'),'gn');
+  picks[0].click();
+  assert.match(doc.getElementById('notice').textContent,/Playing Lullabies in Nursery/);
+  assert.equal(doc.querySelector('[data-sonos-room]').value,'gn','the room is remembered');
+  assert.equal(doc.querySelector('[data-sonos="toggle"][data-group="gn"]').getAttribute('aria-label'),'Pause','the nursery shows it playing');
+  assert.equal(w.musicRoom([{ id:'a' },{ id:'b', playing:true }],'zzz'),'b','what’s playing when the saved room is gone');
   // A custom tile is saved on this device; unsafe links are refused.
   const answers=['Ring','javascript:alert(1)']; w.prompt=() => answers.shift();
   doc.querySelector('[data-device-add]').click(); assert.equal(doc.querySelectorAll('[data-device-open]').length,w.DEVICE_APPS.length);

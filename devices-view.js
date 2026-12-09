@@ -66,14 +66,27 @@ export function sonosHTML(state) {
   if (state.error) return errorBox(state.error);
   const groups = state.groups || [];
   if (!groups.length) return '<p class="tiny muted">No speakers are online right now.</p>';
-  const favorites = state.favorites || [];
-  return `<div class="sonos-groups">${groups.map(group => `<section class="sonos-group${group.playing ? ' playing' : ''}">
+  return `${musicHTML(state, groups)}<div class="sonos-groups">${groups.map(group => `<section class="sonos-group${group.playing ? ' playing' : ''}">
     <div class="sonos-now">${group.track?.image ? `<img src="${esc(group.track.image)}" alt="" loading="lazy" referrerpolicy="no-referrer" />` : '<span class="sonos-art" aria-hidden="true">♪</span>'}
       <div><h3>${esc(group.name)}</h3><p>${group.track ? `<strong>${esc(group.track.name)}</strong>${group.track.artist ? ` · ${esc(group.track.artist)}` : ''}` : '<span class="muted">Nothing queued</span>'}</p>${group.source ? `<small class="muted">${esc(group.source)}</small>` : ''}</div></div>
     <div class="sonos-controls" role="group" aria-label="${esc(group.name)} playback"><button type="button" class="btn" data-sonos="previous" data-group="${esc(group.id)}" aria-label="Previous song">⏮</button><button type="button" class="btn btn-primary" data-sonos="toggle" data-group="${esc(group.id)}" aria-label="${group.playing ? 'Pause' : 'Play'}">${group.playing ? '⏸' : '▶'}</button><button type="button" class="btn" data-sonos="next" data-group="${esc(group.id)}" aria-label="Next song">⏭</button></div>
     ${group.volume === null ? '' : `<label class="sonos-volume"><span aria-hidden="true">🔈</span><span class="sr-only">${esc(group.name)} volume</span><input type="range" min="0" max="100" value="${group.volume}" data-sonos-volume="${esc(group.id)}" /><output>${group.volume}</output></label>`}
-    ${favorites.length ? `<label class="sonos-favorite"><span class="sr-only">Play a favorite on ${esc(group.name)}</span><select data-sonos-favorite="${esc(group.id)}"><option value="">Play a favorite…</option>${favorites.map(item => `<option value="${esc(item.id)}">${esc(item.name)}</option>`).join('')}</select></label>` : ''}
   </section>`).join('')}</div>`;
+}
+
+// Which room the music picker plays in: the one chosen last time, else what's playing, else the first.
+export const musicRoom = (groups, saved) => (groups.find(g => g.id === saved) || groups.find(g => g.playing) || groups[0])?.id || '';
+// Pick music: Sonos Favorites (Spotify playlists, albums and stations added in the Sonos app)
+// and Sonos playlists, played in the chosen room with one tap.
+function musicHTML(state, groups) {
+  const picks = [...(state.favorites || []).map(item => ({ ...item, kind:'favorite', label:item.service || 'Favorite' })),
+    ...(state.playlists || []).map(item => ({ ...item, kind:'playlist', label:`Sonos playlist${item.tracks ? ` · ${item.tracks} songs` : ''}` }))];
+  const room = musicRoom(groups, state.room);
+  const how = 'To add a Spotify playlist, album or station: in the Sonos app, open it, tap ⋯ and choose <b>Add to Sonos Favorites</b>, then tap ↻ here.';
+  return `<section class="sonos-music" aria-labelledby="sonosMusicTitle"><div class="sonos-music-head"><h3 id="sonosMusicTitle">Play music</h3>
+    <label class="sonos-room"><span>in</span><select data-sonos-room aria-label="Room to play in">${groups.map(g => `<option value="${esc(g.id)}"${g.id === room ? ' selected' : ''}>${esc(g.name)}</option>`).join('')}</select></label></div>
+    ${picks.length ? `<div class="sonos-picks">${picks.map(item => `<button type="button" class="sonos-pick" data-sonos-pick="${item.kind}" data-id="${esc(item.id)}" data-name="${esc(item.name)}">${/^https:\/\//.test(item.image || '') ? `<img src="${esc(item.image)}" alt="" loading="lazy" referrerpolicy="no-referrer" />` : '<span class="sonos-art" aria-hidden="true">♪</span>'}<span class="sonos-pick-name">${esc(item.name)}</span><small>${esc(item.label)}</small></button>`).join('')}</div>` : '<p class="sonos-music-empty">No favorites yet.</p>'}
+    <p class="tiny muted sonos-music-how">${how}</p></section>`;
 }
 
 // ---------- Settings: connecting Hue and Sonos ----------
@@ -120,7 +133,8 @@ export const sampleHue = () => ({ connected:true, rooms:[
   { id:'r2', groupId:'g2', name:'Kitchen', on:true, brightness:100, scenes:[{ id:'s4', name:'Concentrate' }, { id:'s5', name:'Dimmed' }] },
   { id:'r3', groupId:'g3', name:'Nursery', on:false, brightness:12, scenes:[{ id:'s6', name:'Nightlight' }, { id:'s7', name:'Sunrise' }] },
   { id:'r4', groupId:'g4', name:'Bedroom', on:false, brightness:40, scenes:[{ id:'s8', name:'Read' }, { id:'s9', name:'Nightlight' }] }] });
-export const sampleSonos = () => ({ connected:true, favorites:[{ id:'f1', name:'Lullabies' }, { id:'f2', name:'Sunday Morning Jazz' }, { id:'f3', name:'NPR News' }], groups:[
+export const sampleSonos = () => ({ connected:true, favorites:[{ id:'f1', name:'Lullabies', image:null, service:'Spotify' }, { id:'f2', name:'Sunday Morning Jazz', image:null, service:'Spotify' }, { id:'f3', name:'Discover Weekly', image:null, service:'Spotify' }, { id:'f4', name:'NPR News', image:null, service:'TuneIn' }],
+  playlists:[{ id:'p1', name:'Dinner party', tracks:42 }], groups:[
   { id:'gk', name:'Kitchen', playing:true, volume:24, muted:false, track:{ name:'Here Comes the Sun', artist:'The Beatles', image:null }, source:'Sunday Morning Jazz' },
   { id:'gn', name:'Nursery', playing:false, volume:12, muted:false, track:{ name:'Brahms’ Lullaby', artist:'Sleepy Strings', image:null }, source:'Lullabies' },
   { id:'gl', name:'Living room', playing:false, volume:30, muted:false, track:null, source:'' }] });

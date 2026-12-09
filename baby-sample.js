@@ -38,7 +38,8 @@ export function sampleHistory(now = Date.now(), days = 45) {
   const live = sleeps.filter(s => s.start < now - 25 * MIN).map(s => ({ start:s.start, end:Math.min(s.end, now - 25 * MIN) })).filter(s => s.end > s.start);
   return {
     sleeps:live.map(s => ({ start:new Date(s.start).toISOString(), end:new Date(s.end).toISOString() })),
-    bottles:bottles.filter(b => b.start <= now).map(b => ({ start:new Date(b.start).toISOString(), amount:b.amount, units:'oz', type:'Formula' })),
+    // At least two minutes old, so a bottle logged "now" (the window keeps whole minutes) is always the newest.
+    bottles:bottles.filter(b => b.start <= now - 2 * MIN).map(b => ({ start:new Date(b.start).toISOString(), amount:b.amount, units:'oz', type:'Formula' })),
     pumps:pumps.filter(p => p.start <= now).map(p => ({ ...p, start:new Date(p.start).toISOString() }))
   };
 }

@@ -83,11 +83,22 @@ async function sonosFetch(fetch, tokens, path, { method = 'GET', body } = {}) {
   if (!response.ok) fail('unavailable', code ? `Sonos said no (${response.status}, ${code}). Try again in a moment.` : `Sonos didn’t answer (${response.status}). Are the speakers online?`);
   try { return text ? JSON.parse(text) : {}; } catch { return {}; }
 }
+const https = url => /^https:\/\//.test(url || '') ? String(url).slice(0, 500) : null;
 export async function sonosDevices(tokens, { fetch = globalThis.fetch } = {}) {
   const { households = [] } = await sonosFetch(fetch, tokens, '/households');
-  const household = households[0]?.id;
-  if (!household) return { household:null, groups:[], favorites:[] };
-  const [{ groups = [] }, favorites] = await Promise.all([sonosFetch(fetch, tokens, `/households/${encodeURIComponent(household)}/groups`), sonosFetch(fetch, tokens, `/households/${encodeURIComponent(household)}/favorites`).catch(() => ({ items:[] }))]);
+  // An account can list an old, empty household first: use the first one with speakers.
+  let household = null, groups = [];
+  for (const id of households.map(h => h?.id).filter(Boolean)) {
+    const listing = await sonosFetch(fetch, tokens, `/households/${encodeURIComponent(id)}/groups`);
+    if (!household || (!groups.length && listing.groups?.length)) { household = id; groups = listing.groups || []; }
+    if (groups.length) break;
+  }
+  if (!household) return { household:null, groups:[], favorites:[], playlists:[] };
+  // Music to pick from: Sonos Favorites (where Spotify playlists, albums and stations go with
+  // "Add to Sonos Favorites" in the Sonos app) and playlists saved in the Sonos app.
+  const [favorites, playlists] = await Promise.all([
+    sonosFetch(fetch, tokens, `/households/${encodeURIComponent(household)}/favorites`).catch(() => ({ items:[] })),
+    sonosFetch(fetch, tokens, `/households/${encodeURIComponent(household)}/playlists`).catch(() => ({ playlists:[] }))]);
   const details = await Promise.all(groups.map(async group => {
     const [volume, meta] = await Promise.all([sonosFetch(fetch, tokens, `/groups/${encodeURIComponent(group.id)}/groupVolume`).catch(() => ({})), sonosFetch(fetch, tokens, `/groups/${encodeURIComponent(group.id)}/playbackMetadata`).catch(() => ({}))]);
     const track = meta.currentItem?.track || {};
@@ -95,7 +106,9 @@ export async function sonosDevices(tokens, { fetch = globalThis.fetch } = {}) {
       track:track.name ? { name:String(track.name).slice(0, 120), artist:String(track.artist?.name || '').slice(0, 80), image:/^https:\/\//.test(track.imageUrl || '') ? track.imageUrl : null } : null,
       source:String(meta.container?.name || '').slice(0, 80) };
   }));
-  return { household, groups:details.sort((a, b) => a.name.localeCompare(b.name)), favorites:(favorites.items || []).slice(0, 24).map(item => ({ id:String(item.id), name:String(item.name || 'Favorite').slice(0, 60) })) };
+  return { household, groups:details.sort((a, b) => a.name.localeCompare(b.name)),
+    favorites:(favorites.items || []).slice(0, 48).map(item => ({ id:String(item.id), name:String(item.name || 'Favorite').slice(0, 60), image:https(item.imageUrl), service:String(item.service?.name || '').slice(0, 40) })),
+    playlists:(playlists.playlists || []).slice(0, 24).map(item => ({ id:String(item.id), name:String(item.name || 'Playlist').slice(0, 60), tracks:Number.isFinite(item.trackCount) ? item.trackCount : null })) };
 }
 export function sonosCommand(command = {}) {
   const group = `/groups/${encodeURIComponent(id(command.target))}`;
@@ -103,6 +116,7 @@ export function sonosCommand(command = {}) {
   if (actions[command.type]) return { path:`${group}/${actions[command.type]}`, body:{} };
   if (command.type === 'volume') { const volume = Math.round(Number(command.level)); if (!(volume >= 0 && volume <= 100)) fail('invalid-argument', 'Choose a volume from 0 to 100.'); return { path:`${group}/groupVolume`, body:{ volume } }; }
   if (command.type === 'favorite') return { path:`${group}/favorites`, body:{ favoriteId:id(command.favorite), playOnCompletion:true } };
+  if (command.type === 'playlist') return { path:`${group}/playlists`, body:{ playlistId:id(command.playlist), playOnCompletion:true, action:'REPLACE' } };
   fail('invalid-argument', 'That isn’t a speaker command.');
 }
 
