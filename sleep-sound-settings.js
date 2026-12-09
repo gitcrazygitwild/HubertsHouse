@@ -29,6 +29,7 @@ const WHY = {
 export function nowPlayingText(state, seen = null, now = Date.now()) {
   if (state?.playing) return `Playing on ${state.speakers === 1 ? 'one speaker' : `${state.speakers || 'your'} speakers`} since ${at(state.startedAt)}${state.by === 'auto' ? ' (she fell asleep)' : ''}.`;
   if (state?.lastError && (!seen || ['retry', 'failed', 'asleep'].includes(seen.why))) return `Last try didn’t work: ${state.lastError}${seen?.active && ['retry', 'failed'].includes(seen.why) ? ' It tries again every couple of minutes while she sleeps.' : ''}`;
+  if (state?.replaced) return `Off: music took over the Sonos${seen?.active ? ', so it stays off for the rest of this sleep' : ''}. Play now brings Hush back.`;
   const why = WHY[seen?.why] ? ` ${WHY[seen.why]}` : '';
   const stale = seen?.at && now - seen.at > 10 * 60000 ? ` Last heard from Huckleberry at ${at(seen.at)}.` : '';
   return `Off right now.${why}${stale}`;

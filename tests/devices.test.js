@@ -131,6 +131,13 @@ test('Sonos groups show what is playing; commands map to the Control API', async
   assert.throws(() => sonosCommand({ type:'volume', target:'G:1', level:101 }), /0 to 100/);
 });
 
+test('a Sonos refusal says Sonos’s reason, and a plain outage still asks if the speakers are online', async () => {
+  const { fetch } = fakeFetch([[/households$/, json(499, { errorCode:'ERROR_SESSION_IN_PROGRESS', reason:'another source <b>' })]]);
+  await assert.rejects(sonosDevices({ accessToken:'S' }, { fetch }), error => error.code === 'unavailable' && error.message === 'Sonos said no (499, ERROR_SESSION_IN_PROGRESS). Try again in a moment.');
+  const down = fakeFetch([[/households$/, { ok:false, status:503, text:async () => 'Service Unavailable' }]]);
+  await assert.rejects(sonosDevices({ accessToken:'S' }, { fetch:down.fetch }), error => error.message === 'Sonos didn’t answer (503). Are the speakers online?');
+});
+
 test('a signed-out provider asks to reconnect instead of failing vaguely', async () => {
   const { fetch } = fakeFetch([[/POST .*oauth\/access/, json(200, { access_token:'S1', refresh_token:'SR1', expires_in:86400 })], [/households$/, json(401, {})]]);
   const { home } = service(fetch);

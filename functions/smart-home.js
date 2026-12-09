@@ -78,7 +78,9 @@ async function sonosFetch(fetch, tokens, path, { method = 'GET', body } = {}) {
   if (response.status === 401) fail('unauthenticated', 'Sonos signed this house out. Connect it again in Settings.');
   if (response.status === 410 || response.status === 404) fail('aborted', 'Your speakers were regrouped. Refresh the page.');
   const text = await response.text().catch(() => '');
-  if (!response.ok) fail('unavailable', `Sonos didn’t answer (${response.status}). Are the speakers online?`);
+  // Sonos explains a refusal with an errorCode (ERROR_…): show it, so a failure says why.
+  let code = ''; try { code = String(JSON.parse(text)?.errorCode || '').replace(/[^\w]/g, '').slice(0, 60); } catch {}
+  if (!response.ok) fail('unavailable', code ? `Sonos said no (${response.status}, ${code}). Try again in a moment.` : `Sonos didn’t answer (${response.status}). Are the speakers online?`);
   try { return text ? JSON.parse(text) : {}; } catch { return {}; }
 }
 export async function sonosDevices(tokens, { fetch = globalThis.fetch } = {}) {
