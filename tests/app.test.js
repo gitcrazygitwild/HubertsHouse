@@ -1136,6 +1136,24 @@ test('the menu opens every page at its top, and tapping the page you are on goes
   assert.deepEqual(errors,[]);
 });
 
+test('a section chip lands on its section, follows it if cards above grow, and lets go once you scroll', async t => {
+  const {dom,w,doc,errors}=await fixture(); t.after(() => dom.window.close());
+  doc.querySelector('[data-view="settings"]').click();
+  const group=doc.getElementById('settingsDevices'), chip=doc.querySelector('[data-settings-jump="settingsDevices"]'), page=doc.scrollingElement || doc.documentElement;
+  let top=900, aims=0; const wait=ms => new Promise(resolve => setTimeout(resolve, ms));
+  group.getBoundingClientRect=() => ({ top, bottom:top + 400, height:400, left:0, right:300, width:300 });
+  group.scrollIntoView=() => { aims++; };
+  chip.click(); assert.equal(aims, 1, 'the tap glides to it');
+  top=1400; await wait(760); assert.equal(aims, 2, 'cards above grew and pushed it down: it aims again');
+  // You scroll on your own (a touch): it lets go, even if the section moves again.
+  doc.dispatchEvent(new w.Event('touchstart', { bubbles:true })); top=1900; await wait(700);
+  assert.equal(aims, 2, 'your scroll is left alone');
+  // Scrolling without a touch event (the page moves, the section doesn't): no snapping back either.
+  chip.click(); assert.equal(aims, 3); page.scrollTop+=150; top-=150; await wait(1400);
+  assert.equal(aims, 3, 'the section stayed put, so it doesn’t pull you back');
+  assert.deepEqual(errors,[]);
+});
+
 test('Settings search narrows the cards, and ⌘K or a link opens Settings at one card', async t => {
   const {dom,w,doc,errors}=await fixture(); t.after(() => dom.window.close());
   const view=doc.getElementById('view-settings'), input=doc.getElementById('settingsSearch'), count=doc.getElementById('settingsSearchCount'), empty=doc.getElementById('settingsEmpty');
