@@ -7,14 +7,15 @@ function fakeDb() {
   const store = new Map();
   const ref = path => ({ path,
     async get() { return { exists:store.has(path), data:() => structuredClone(store.get(path)) }; },
-    async set(value, opts) { store.set(path, opts?.merge ? { ...(store.get(path) || {}), ...structuredClone(value) } : structuredClone(value)); } });
+    // Like Firestore: no options replaces the document; merge / mergeFields keep the other fields.
+    async set(value, opts) { store.set(path, opts?.merge || opts?.mergeFields ? { ...(store.get(path) || {}), ...structuredClone(value) } : structuredClone(value)); } });
   return { store, doc:ref, async runTransaction(fn) { return fn({ get:r => r.get(), set:(r, v, o) => r.set(v, o) }); } };
 }
 // A small Sonos household: Nursery alone, Kitchen + Living Room grouped and playing music.
 function fakeSonos() {
   const calls = [], volumes = { nursery:12, kitchen:35, living:30 };
   let groups = [{ id:'g-nursery', coordinatorId:'nursery', playerIds:['nursery'] }, { id:'g-kitchen', coordinatorId:'kitchen', playerIds:['kitchen', 'living'] }];
-  let playing = null; const byGroup = {};              // byGroup: what one group shows instead
+  let playing = null; const byGroup = {}, states = {}; // byGroup: what one group shows instead; states: a group's playback state
   const api = async (path, { method = 'GET', body } = {}) => {
     calls.push([method, path, body]);
     if (path === '/households') return { households:[{ id:'hh1' }] };
@@ -30,9 +31,10 @@ function fakeSonos() {
     if ((m = /^\/groups\/(.+)\/playbackMetadata$/.exec(path)) && byGroup[decodeURIComponent(m[1])]) return byGroup[decodeURIComponent(m[1])];
     if (/\/playbackMetadata$/.test(path)) return playing ? { container:{ name:playing.name, type:'station' }, currentItem:{ track:{ name:playing.name, mediaUrl:playing.url } } } : {};
     if (/\/playback\/pause$/.test(path)) { playing = null; return {}; }
+    if ((m = /^\/groups\/(.+)\/playback$/.exec(path)) && method === 'GET') return { playbackState:states[decodeURIComponent(m[1])] || (playing ? 'PLAYBACK_STATE_PLAYING' : 'PLAYBACK_STATE_IDLE') };
     throw new Error(`unexpected ${method} ${path}`);
   };
-  return { api, calls, volumes, groups:() => groups, setPlaying:p => { playing = p; }, setGroups:g => { groups = g; }, showOn:(id, meta) => { byGroup[id] = meta; } };
+  return { api, calls, volumes, groups:() => groups, setPlaying:p => { playing = p; }, setGroups:g => { groups = g; }, showOn:(id, meta) => { byGroup[id] = meta; }, setState:(id, state) => { states[id] = state; } };
 }
 const T0 = Date.parse('2026-12-02T19:30:00-05:00');
 
@@ -227,6 +229,69 @@ test('music on only some of the speakers leaves Hush playing on the rest', async
   assert.equal((await sound.start({ by:'manual' })).already, true, 'Hush still plays in the nursery');
   await sound.reconcile({ active:false, uuid:'x' });
   assert.equal((await sound.read()).state.playing, true);
+});
+
+test('Hush paused on the Sonos, or stopped by the speakers, counts as off: Today says so and Play starts it again', async () => {
+  const db = fakeDb(), sonos = fakeSonos(); let t = T0;
+  const sound = createSleepSound({ db, sonos:async () => sonos.api, streamBase:'https://fn.example/sleepStream', now:() => t, wait:async () => {} });
+  const loads = () => sonos.calls.filter(c => c[1].endsWith('/loadStreamUrl')).length;
+  await sound.start({ by:'manual' });
+  const group = sonos.groups().at(-1).id;
+  t += 2 * 60000;
+  assert.equal((await sound.light()).state.playing, true, 'still playing Hush: still on');
+  // Someone pauses it in the Sonos app (the queue still shows Hush).
+  sonos.setState(group, 'PLAYBACK_STATE_PAUSED'); t += 30000;
+  assert.equal((await sound.light()).state.playing, true, 'Today looks at most every 100 seconds');
+  t += 90000;
+  let light = await sound.light();
+  assert.equal(light.state.playing, false, 'paused: Today shows Hush off'); assert.equal(light.state.stoppedBy, 'paused');
+  const before = sonos.calls.length;
+  assert.equal((await sound.stop({ by:'manual' })).stopped, false);
+  assert.ok(!sonos.calls.slice(before).some(c => c[0] === 'POST'), 'nothing to stop on the speakers');
+  sonos.setState(group, undefined);
+  assert.equal((await sound.start({ by:'manual' })).started, true); assert.equal(loads(), 2);
+  // The speakers give up on the stream (idle). Play notices at once, without waiting for the watch.
+  const again = sonos.groups().at(-1).id; t += 5 * 60000; sonos.setState(again, 'PLAYBACK_STATE_IDLE');
+  assert.equal((await sound.start({ by:'manual' })).started, true, 'Play starts it again instead of saying it’s already playing'); assert.equal(loads(), 3);
+  sonos.setState(again, undefined);
+  // Music on some speakers and the Hush group paused: off too.
+  t += 5 * 60000; sonos.setState(sonos.groups().at(-1).id, 'PLAYBACK_STATE_IDLE'); await sound.check(t);
+  assert.equal((await sound.read()).state.stoppedBy, 'idle');
+});
+
+test('starting Hush keeps the saved settings (volume, speakers, automatic)', async () => {
+  const db = fakeDb(), sonos = fakeSonos(); let t = T0;
+  const sound = createSleepSound({ db, sonos:async () => sonos.api, streamBase:'https://fn.example/sleepStream', now:() => t, wait:async () => {} });
+  await sound.saveSettings({ players:['nursery'], auto:false, volume:22 });
+  await sound.start({ by:'manual' });
+  assert.equal(sonos.volumes.nursery, 22);
+  assert.deepEqual((await sound.read()).settings, { auto:false, volume:22, players:['nursery'] }, 'still 22 after it starts');
+  t += 3600000; await sound.stop(); t += 3600000; await sound.start();
+  assert.equal(sonos.volumes.nursery, 22, 'and the next start is at 22 too');
+});
+
+test('a volume changed on the Sonos while Hush plays is kept for next time, and Today shows it', async () => {
+  const db = fakeDb(), sonos = fakeSonos(); let t = T0;
+  const sound = createSleepSound({ db, sonos:async () => sonos.api, streamBase:'https://fn.example/sleepStream', now:() => t, wait:async () => {} });
+  await sound.saveSettings({ players:['nursery', 'kitchen'], auto:true, volume:20 });
+  await sound.start({ by:'manual' });
+  assert.deepEqual([sonos.volumes.nursery, sonos.volumes.kitchen], [20, 20]);
+  // Turned up to 22 in the Sonos app (both speakers), then the watch looks.
+  sonos.volumes.nursery = 22; sonos.volumes.kitchen = 22; t += 2 * 60000; await sound.check(t);
+  let light = await sound.light();
+  assert.equal(light.state.volume, 22, 'Today’s Hush panel shows 22'); assert.equal(light.volume, 22, 'and 22 is the Hush volume now');
+  assert.deepEqual((await sound.read()).settings, { auto:true, volume:22, players:['nursery', 'kitchen'] }, 'nothing else changes');
+  // Speakers that disagree (one turned on its own) don't change it.
+  sonos.volumes.kitchen = 30; t += 2 * 60000; await sound.check(t);
+  assert.equal((await sound.read()).settings.volume, 22);
+  // Turned to 24 just before stopping: the stop keeps it too, and fades from there.
+  sonos.volumes.kitchen = 24; sonos.volumes.nursery = 24; t += 30000;
+  const from = sonos.calls.length; await sound.stop({ by:'manual' });
+  assert.equal((await sound.read()).settings.volume, 24);
+  const fade = sonos.calls.slice(from).filter(c => c[0] === 'POST' && c[1].endsWith('/playerVolume')).map(c => c[2].volume);
+  assert.deepEqual(fade.slice(0, 4), [14, 14, 7, 7], 'the step down starts from 24');
+  t += 3600000; await sound.start({ by:'manual' });
+  assert.deepEqual([sonos.volumes.nursery, sonos.volumes.kitchen], [24, 24], 'the next start is at 24');
 });
 
 test('the stream: a live window that starts with the fade-in, then the cycle forever, with continuous timestamps', () => {

@@ -11,9 +11,11 @@
 // - Volume: changing it in Settings while Hush plays turns the speakers to it right away.
 // - Stop: if Hush is still what's playing, turn it down in two steps, pause, and put the
 //   groups and volumes back. If someone has since played something else, leave it alone.
-// - Replaced: if someone puts music on the speakers (playing or paused), Hush counts as
+// - Replaced or stopped: if someone puts music on the speakers (playing or paused), pauses
+//   Hush in the Sonos app or on a speaker, or the speakers stop playing it, Hush counts as
 //   stopped, so Play and the next sleep start it again. Checked when Play is pressed and,
-//   while it plays, every couple of minutes by the watch job.
+//   while it plays, every couple of minutes (the watch job, and Today while it's open).
+// - A volume changed on the Sonos while Hush plays becomes the Hush volume for next time.
 // - Automatic: a sleep timer starting (in Hubert's House, Siri or the Huckleberry app)
 //   starts it once per sleep; the timer stopping stops it. Turning it off by hand during a
 //   sleep keeps it off for the rest of that sleep.
@@ -90,27 +92,58 @@ export function createSleepSound({ db, sonos, streamBase, connected = async () =
     }
     return first;
   }
-  // Has something else replaced Hush? Music from the Sonos app, AirPlay or Spotify takes the
-  // speakers without telling us, and the saved "playing" would then keep Today on "Hush on",
-  // answer Play with "already playing" and stop the next sleep from starting it. Only when
-  // every group with our speakers plays something else (playing or paused); unknown counts as Hush.
-  async function replaced(state, t, api = null) {
-    if (!isPlaying(state, t) || t - (state.startedAt || 0) < 60000 || !state.household) return false;
+  // What our speakers are at, when they agree (players with a fixed volume don't count).
+  async function agreedVolume(api, ids) {
+    const found = await Promise.all(ids.map(id => api(`/players/${enc(id)}/playerVolume`).catch(() => null)));
+    const volumes = [...new Set(found.filter(v => v && !v.fixed && Number.isFinite(v.volume)).map(v => Math.round(v.volume)))];
+    return volumes.length === 1 ? volumes[0] : null;
+  }
+  // What the speakers are doing with Hush right now. Music from the Sonos app, AirPlay or
+  // Spotify takes the speakers without telling us, and so does a pause in the Sonos app or on
+  // a speaker, or a stream the speakers gave up on. The saved "playing" would then keep Today
+  // on "Hush on", answer Play with "already playing" and stop the next sleep from starting it.
+  // gone: 'replaced' when every group with our speakers shows something else (playing or
+  // paused), 'paused' or 'idle' when none of them is playing Hush, else null. Anything Sonos
+  // doesn't answer counts as Hush playing. volume: what the speakers playing Hush are at.
+  async function look(state, t, api = null) {
+    const none = { gone:null, volume:null };
+    if (!isPlaying(state, t) || t - (state.startedAt || 0) < 60000 || !state.household) return none;
     api = api || await sonos();
     const listing = await api(`/households/${enc(state.household)}/groups`).catch(() => null);
-    const ours = (listing?.groups || []).filter(g => g.playerIds?.some(id => (state.playerIds || []).includes(id)));
-    if (!ours.length) return false;
-    const metas = await Promise.all(ours.map(g => api(`/groups/${enc(g.id)}/playbackMetadata`).catch(() => null)));
-    return metas.every(meta => meta && !playingHush(meta));
-  }
-  // Note that Hush was replaced, leaving the speakers (now someone's music) alone.
-  async function forget(state, t) {
-    const done = { ...state, playing:false, starting:null, stoppedAt:t, stoppedBy:'replaced', checkedAt:t };
-    await save(done); return done;
+    const ids = state.playerIds || [], ours = (listing?.groups || []).filter(g => g.playerIds?.some(id => ids.includes(id)));
+    if (!ours.length) return none;
+    const groups = await Promise.all(ours.map(async g => {
+      const [meta, playback] = await Promise.all([api(`/groups/${enc(g.id)}/playbackMetadata`).catch(() => null), api(`/groups/${enc(g.id)}/playback`).catch(() => null)]);
+      const how = String(playback?.playbackState || '');
+      return { g, other:!!meta && !playingHush(meta), paused:/PAUSED/.test(how), idle:/IDLE/.test(how) };
+    }));
+    if (groups.every(x => x.other)) return { gone:'replaced', volume:null };
+    const hush = groups.filter(x => !x.other && !x.paused && !x.idle);
+    if (!hush.length) return { gone:groups.some(x => !x.other && x.paused) ? 'paused' : 'idle', volume:null };
+    return { gone:null, volume:await agreedVolume(api, hush.flatMap(x => x.g.playerIds.filter(id => ids.includes(id)))) };
   }
   const CHECK_GAP = 100000;                                  // look at the speakers at most every 100 s
+  // While Hush plays: look at the speakers (at most every CHECK_GAP unless forced). Notes
+  // when Hush was replaced or stopped, leaving the speakers alone, and keeps a volume changed
+  // on the Sonos (for next time too). Only if Hush wasn't stopped or started again meanwhile.
+  async function check(t = now(), { force = false } = {}) {
+    const claimed = await db.runTransaction(async tx => {
+      const state = (await tx.get(ref)).data()?.state || {};
+      if (!isPlaying(state, t) || (!force && t - (state.checkedAt || 0) < CHECK_GAP)) return null;
+      tx.set(ref, { state:{ ...state, checkedAt:t } }, { merge:true }); return state;
+    });
+    if (!claimed) return;
+    const seen = await look(claimed, t).catch(() => ({ gone:null, volume:null }));
+    if (!seen.gone && seen.volume == null) return;
+    await db.runTransaction(async tx => {
+      const data = (await tx.get(ref)).data() || {}, state = data.state || {};
+      if (!isPlaying(state, t) || state.startedAt !== claimed.startedAt) return;
+      if (seen.gone) tx.set(ref, { state:{ ...state, playing:false, starting:null, stoppedAt:t, stoppedBy:seen.gone, checkedAt:t } }, { merge:true });
+      else if (seen.volume !== state.volume) tx.set(ref, { state:{ ...state, volume:seen.volume }, settings:cleanSettings({ ...(data.settings || {}), volume:seen.volume }) }, { merge:true });
+    });
+  }
   const publicSeen = seen => seen ? { at:seen.at, active:!!seen.active, why:seen.why || null } : null;
-  const publicState = (state, t) => ({ playing:isPlaying(state, t), startedAt:state.startedAt || null, by:state.by || null, speakers:state.playerIds?.length || 0, volume:state.volume ?? null, lastError:state.lastError || null, stoppedAt:state.stoppedAt || null, replaced:state.stoppedBy === 'replaced' });
+  const publicState = (state, t) => ({ playing:isPlaying(state, t), startedAt:state.startedAt || null, by:state.by || null, speakers:state.playerIds?.length || 0, volume:state.volume ?? null, lastError:state.lastError || null, stoppedAt:state.stoppedAt || null, stoppedBy:state.stoppedBy || null, replaced:state.stoppedBy === 'replaced' });
   // Every speaker in the group to this volume; if Sonos refuses them one by one, the group
   // volume instead. Returns how many speakers took it (players with a fixed volume never do).
   async function applyVolume(api, groupId, ids, volume) {
@@ -123,7 +156,7 @@ export function createSleepSound({ db, sonos, streamBase, connected = async () =
   // timer: the sleep it plays for (stops when that sleep ends), or none for a plain manual start.
   async function start({ by = 'manual', timer = null } = {}) {
     const t = now();
-    { const { state } = await read(); if (await replaced(state, t).catch(() => false)) await forget(state, t); }
+    await check(t, { force:true }).catch(() => {});        // still playing, or did music or a pause replace it?
     // One start at a time, even if two phones ask at once.
     const claimed = await db.runTransaction(async tx => {
       const data = (await tx.get(ref)).data() || {}, state = data.state || {};
@@ -154,7 +187,7 @@ export function createSleepSound({ db, sonos, streamBase, connected = async () =
       const took = await applyVolume(api, group.id, ids, settings.volume);
       const next = { playing:true, startedAt, by, volume:settings.volume, ...sleep, skippedTimer:state.skippedTimer ?? null, skippedStart:state.skippedStart ?? null, household:home, groupId:group.id, playerIds:ids, before, starting:null, failedAt:null,
         lastError:took ? null : 'Hush is playing, but Sonos wouldn’t change the volume. Use the Sonos app to set it.' };
-      await ref.set({ state:next });
+      await ref.set({ state:next }, { mergeFields:['state'] });   // a fresh state; the settings and what the watch saw stay
       return { started:true, state:publicState(next, startedAt) };
     };
     try {
@@ -179,8 +212,11 @@ export function createSleepSound({ db, sonos, streamBase, connected = async () =
     const meta = group ? await api(`/groups/${enc(group.id)}/playbackMetadata`).catch(() => null) : null;
     if (group && playingHush(meta)) {
       const volumes = state.playerIds || [];
+      // Turned up or down on the Sonos? Keep that volume for next time.
+      const kept = await agreedVolume(api, volumes).catch(() => null), from = kept ?? state.volume ?? 20;
+      if (kept != null && kept !== state.volume) { const { settings } = await read(); await ref.set({ settings:cleanSettings({ ...settings, volume:kept }) }, { merge:true }); }
       for (const share of [0.6, 0.3]) {                                                       // a gentle step down, then pause
-        await Promise.all(volumes.map(id => api(`/players/${enc(id)}/playerVolume`, { method:'POST', body:{ volume:Math.round((state.volume || 20) * share) || 1 } }).catch(() => {})));
+        await Promise.all(volumes.map(id => api(`/players/${enc(id)}/playerVolume`, { method:'POST', body:{ volume:Math.round(from * share) || 1 } }).catch(() => {})));
         await wait(1500);
       }
       await api(`/groups/${enc(group.id)}/playback/pause`, { method:'POST', body:{} }).catch(() => {});
@@ -208,9 +244,11 @@ export function createSleepSound({ db, sonos, streamBase, connected = async () =
 
   return {
     read, setVolume,
-    // For Today's button: no Sonos calls, just what's saved.
-    async light() { const t = now(), { settings, state, seen } = await read(); return { connected:await connected().catch(() => false), auto:settings.auto, volume:settings.volume, state:publicState(state, t), seen:publicSeen(seen) }; },
+    // For Today's button: what's saved, after a look at the speakers while Hush plays (at most
+    // every CHECK_GAP, so Today asking every minute costs little).
+    async light() { await check().catch(() => {}); const t = now(), { settings, state, seen } = await read(); return { connected:await connected().catch(() => false), auto:settings.auto, volume:settings.volume, state:publicState(state, t), seen:publicSeen(seen) }; },
     async status() {
+      await check().catch(() => {});
       const t = now(), { settings, state, seen } = await read();
       let list = null, problem = null;
       try {
@@ -235,18 +273,15 @@ export function createSleepSound({ db, sonos, streamBase, connected = async () =
       const t = now(), fresh = await read();
       return { settings:next, state:publicState(fresh.state, t), volumeSet:set };
     },
-    start, stop,
+    start, stop, check,
     // Called with Huckleberry's sleep timer whenever Hubert's House sees it. Never throws.
     // Notes what it saw and why (Settings shows it), so "why is it off?" has an answer.
     async reconcile(timer) {
       if (!timer) return null;
       let why = null;
       try {
-        let { settings, state } = await read(); const t = now();
-        if (isPlaying(state, t) && !(t - (state.checkedAt || 0) < CHECK_GAP)) {
-          if (await replaced(state, t).catch(() => false)) state = await forget(state, t);
-          else await save({ ...state, checkedAt:t }).catch(() => {});
-        }
+        const t = now(); await check(t).catch(() => {});
+        const { settings, state } = await read();
         const choice = decide(timer, settings, state, t);
         why = choice.why;
         if (choice.action === 'start') return await start({ by:'auto', timer });

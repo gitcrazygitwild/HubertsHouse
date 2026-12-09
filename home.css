@@ -15,11 +15,18 @@ body.display-mode .house-sidebar{width:94px;padding:30px 12px}.display-mode .hou
 
 /* Settings, grouped: jump chips, then a heading per group (Frankie, Home & calendar, Pets &
    devices, This phone & the app, Your household). Two columns of cards on wide screens. */
+/* Settings: a section bar that stays on screen and fills in the section you're reading
+   (settings-search.js). A row of chips on phones and tablets, a list down the side on computers. */
 .settings-jump { position:sticky; top:0; z-index:5; display:flex; gap:8px; overflow-x:auto; scrollbar-width:none; margin:0 0 18px; padding:8px 0; background:var(--bg); }
 .settings-jump::-webkit-scrollbar { display:none; }
-.settings-jump a { flex:none; display:inline-flex; align-items:center; gap:6px; padding:8px 14px; border:1px solid var(--border); border-radius:999px; background:var(--card); color:var(--text); text-decoration:none; font-size:13px; font-weight:600; }
+.settings-jump a { flex:none; display:inline-flex; align-items:center; gap:6px; padding:8px 14px; border:1px solid var(--border); border-radius:999px; background:var(--card); color:var(--text); text-decoration:none; font-size:13px; font-weight:600; transition:background-color .2s, border-color .2s, color .2s; }
 .settings-jump a:hover, .settings-jump-find:hover { border-color:var(--accent); }
+.settings-jump a.is-current { background:var(--accent); border-color:var(--accent); color:#fff; }
+@media (max-width:999px) { [data-theme="dark"] .settings-jump a.is-current { color:#17241b; } } /* the light green accent of dark mode, like the menu */
+/* Stuck to the top: cover what scrolls by above it, and a soft edge below. */
+.settings-jump.is-stuck { box-shadow:0 -48px 0 var(--bg), 0 10px 12px -12px rgb(0 0 0 / .28); }
 .settings-jump-find { flex:none; display:inline-grid; place-items:center; width:38px; padding:0; border:1px solid var(--border); border-radius:999px; background:var(--card); color:var(--muted); font-size:16px; cursor:pointer; }
+.settings-jump-find-label { display:none; }
 /* Settings search (settings-search.js) */
 .settings-find { display:flex; align-items:center; gap:10px; max-width:620px; margin:0 0 6px; padding:0 14px; border:1px solid var(--border); border-radius:14px; background:var(--card); }
 .settings-find:focus-within { border-color:var(--accent); box-shadow:0 0 0 3px color-mix(in srgb, var(--accent) 16%, transparent); }
@@ -30,18 +37,38 @@ body.display-mode .house-sidebar{width:94px;padding:30px 12px}.display-mode .hou
 .settings-find-count { font-size:12px; color:var(--muted); white-space:nowrap; }
 .settings-empty { margin:28px 0; color:var(--muted); text-align:center; }
 .is-filtered-out { display:none !important; }
-#view-settings .settings-card { scroll-margin-top:72px; }
-#view-settings.is-searching .settings-group-title { margin-top:14px; }
+#view-settings .settings-card { scroll-margin-top:72px; margin-bottom:16px; }
 #view-settings.is-searching .settings-jump-find, #view-settings.is-empty .settings-jump { display:none; }
 .settings-card.is-found { animation:settings-found 2s ease-out; }
 @keyframes settings-found { 0%, 45% { box-shadow:0 0 0 3px var(--accent); } 100% { box-shadow:0 0 0 0 transparent; } }
-@media (prefers-reduced-motion:reduce) { .settings-card.is-found { animation:none; outline:2px solid var(--accent); outline-offset:2px; } }
-.settings-group { scroll-margin-top:64px; margin-bottom:12px; }
-.settings-group-title { display:flex; align-items:center; gap:8px; margin:22px 0 12px; font-family:var(--font-ui, system-ui); font-size:12px; font-weight:800; letter-spacing:.1em; text-transform:uppercase; color:var(--muted); }
-.settings-group-title::after { content:''; flex:1; border-top:1px solid var(--border); }
-@media (min-width:1200px) {
-  .settings-group { display:grid; grid-template-columns:repeat(2, minmax(0, 1fr)); gap:0 20px; align-items:start; max-width:1240px; }
-  .settings-group-title { grid-column:1 / -1; }
-  .settings-group .settings-card { max-width:none; }
+@media (prefers-reduced-motion:reduce) { .settings-card.is-found { animation:none; outline:2px solid var(--accent); outline-offset:2px; } .settings-jump a { transition:none; } }
+/* Each section starts with its name, large, so it's clear where one ends and the next begins.
+   Inside, each card leads with its plain name (the playful eyebrow lines stay searchable). */
+.settings-group { scroll-margin-top:64px; margin-bottom:8px; }
+.settings-group-title { display:flex; align-items:center; gap:10px; margin:34px 0 14px; font-family:var(--font-display); font-size:26px; font-weight:400; line-height:1.2; letter-spacing:-.03em; color:var(--text); }
+.settings-group-title > span { font-size:21px; }
+.settings-group-title::after { content:''; flex:1; margin-left:4px; border-top:1px solid var(--border); }
+.settings-group:first-of-type .settings-group-title, #view-settings.is-searching .settings-group-title { margin-top:10px; }
+#view-settings .settings-card > .eyebrow, #view-settings .settings-card > .section-heading .eyebrow { display:none; }
+#view-settings .settings-card h2, #view-settings .settings-card .section-heading h2 { font-size:21px; margin:0 0 8px; }
+#view-settings .settings-card > .section-heading { margin-bottom:10px; }
+@media (max-width:650px) {
+  #view-settings > .view-intro { display:none; } /* the page title above already says it */
+  .settings-jump { margin:0 -16px 14px; padding:8px 16px; }
+  .settings-group-title { font-size:23px; margin-top:28px; }
+  .settings-group, #view-settings .settings-card { scroll-margin-top:88px; } /* clear of the stuck bar */
 }
-@media (max-width:650px) { .settings-jump { margin:0 -16px 14px; padding:8px 16px; } }
+@media (min-width:1000px) {
+  #view-settings:not(.hidden) { display:grid; grid-template-columns:184px minmax(0, 780px); column-gap:40px; align-items:start; }
+  #view-settings > * { grid-column:2; min-width:0; }
+  #view-settings > .view-intro { grid-column:1 / -1; }
+  #view-settings > .settings-jump { grid-column:1; grid-row:2 / span 40; top:24px; flex-direction:column; gap:2px; overflow:visible; margin:0; padding:0; background:none; box-shadow:none; }
+  .settings-jump a { padding:10px 12px; gap:10px; border-color:transparent; border-radius:10px; background:none; font-size:14px; font-weight:550; color:var(--muted); }
+  .settings-jump a:hover { border-color:var(--border); background:var(--card); color:var(--text); }
+  .settings-jump a.is-current { background:color-mix(in srgb, var(--accent) 13%, var(--card)); border-color:transparent; color:var(--accent); font-weight:700; }
+  .settings-jump-find { order:1; display:flex; align-items:center; gap:10px; width:auto; margin-top:10px; padding:10px 12px; border-color:transparent; border-radius:10px; background:none; font-size:14px; }
+  .settings-jump-find-label { display:inline; }
+  .settings-find { max-width:none; margin-bottom:4px; }
+  .settings-group { scroll-margin-top:24px; }
+  #view-settings .settings-card { scroll-margin-top:24px; max-width:none; }
+}

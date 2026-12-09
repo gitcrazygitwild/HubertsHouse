@@ -12,7 +12,7 @@ const at = iso => new Date(iso).toLocaleTimeString([], { hour:'numeric', minute:
 export const streamBase = () => `https://${config.functionsRegion}-${config.firebase.projectId}.cloudfunctions.net/sleepStream`;
 const SAMPLE = { settings:{ auto:true, volume:20, players:null }, state:{ playing:false, startedAt:null, speakers:0, lastError:null }, speakers:[{ id:'k', name:'Kitchen' }, { id:'l', name:'Living Room' }, { id:'n', name:'Nursery' }], problem:null };
 let call = null, demo = false, status = null, light = null, busy = false, listening = null, miniOpen = false, pendingVolume = null, volumeTimer = null;
-const STEP = 5, clampVolume = v => Math.min(60, Math.max(5, Math.round(v / STEP) * STEP));
+const STEP = 2, clampVolume = v => Math.min(60, Math.max(5, Math.round(v)));   // the Sonos app's own buttons move about this much
 const message = e => e?.code === 'functions/not-found' ? 'The sleep sound is still deploying. Try again in a few minutes.' : e?.message || 'Sonos couldn’t be reached. Try again shortly.';
 const needsSonos = text => /Connect Sonos|app details|Add the Sonos/i.test(text || '');
 
@@ -29,7 +29,10 @@ const WHY = {
 export function nowPlayingText(state, seen = null, now = Date.now()) {
   if (state?.playing) return `Playing on ${state.speakers === 1 ? 'one speaker' : `${state.speakers || 'your'} speakers`} since ${at(state.startedAt)}${state.by === 'auto' ? ' (she fell asleep)' : ''}.`;
   if (state?.lastError && (!seen || ['retry', 'failed', 'asleep'].includes(seen.why))) return `Last try didn’t work: ${state.lastError}${seen?.active && ['retry', 'failed'].includes(seen.why) ? ' It tries again every couple of minutes while she sleeps.' : ''}`;
-  if (state?.replaced) return `Off: music took over the Sonos${seen?.active ? ', so it stays off for the rest of this sleep' : ''}. Play now brings Hush back.`;
+  const rest = seen?.active ? ', so it stays off for the rest of this sleep' : '';
+  if (state?.replaced) return `Off: music took over the Sonos${rest}. Play now brings Hush back.`;
+  if (state?.stoppedBy === 'paused') return `Off: Hush was paused on the Sonos (in the Sonos app or on a speaker)${rest}. Play now starts it again.`;
+  if (state?.stoppedBy === 'idle') return `Off: the Sonos stopped playing Hush${state.stoppedAt ? ` by ${at(state.stoppedAt)}` : ''}${rest}. Play now starts it again.`;
   const why = WHY[seen?.why] ? ` ${WHY[seen.why]}` : '';
   const stale = seen?.at && now - seen.at > 10 * 60000 ? ` Last heard from Huckleberry at ${at(seen.at)}.` : '';
   return `Off right now.${why}${stale}`;
@@ -101,7 +104,7 @@ async function loadStatus() {
 }
 async function loadLight() {
   if (demo) { light = light || { connected:true, auto:true, state:{ playing:false } }; return render(); }
-  try { light = (await call({ action:'state' })).data; if (status?.state && light?.state) { status.state = light.state; status.seen = light.seen; } render(); } catch { /* keep the last known */ }
+  try { light = (await call({ action:'state' })).data; if (status?.state && light?.state) { status.state = light.state; status.seen = light.seen; if (Number.isFinite(light.volume)) status.settings = { ...status.settings, volume:light.volume }; } render(); } catch { /* keep the last known */ }
 }
 async function act(kind) {
   if (busy) return;
@@ -121,7 +124,7 @@ async function saveSettings(change) {
   const settings = { ...status.settings, ...change };
   if (demo) { status.settings = settings; if ('volume' in change && status.state.playing) showNotice(`Preview: the speakers would turn to ${settings.volume}.`); return render(); }
   try {
-    status = (await call({ action:'settings', settings })).data; light = light && { ...light, auto:status.settings.auto, state:status.state || light.state };
+    status = (await call({ action:'settings', settings })).data; light = light && { ...light, auto:status.settings.auto, volume:status.settings.volume, state:status.state || light.state };
     if ('volume' in change) showNotice(!status.state?.playing ? `Saved. Hush starts at volume ${status.settings.volume} next time.`
       : status.volumeSet || status.state.volume === status.settings.volume ? `Volume ${status.settings.volume} on the speakers now.` : 'Saved, but Sonos didn’t change the volume. Try again.');
   }

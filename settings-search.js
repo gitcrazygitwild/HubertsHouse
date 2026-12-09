@@ -1,6 +1,7 @@
 // Settings search: the box at the top of Settings narrows the cards as you type, and
 // openSetting(id) jumps straight to one card from anywhere (⌘K, “Settings → Flights” links,
-// any element with data-open-setting="cardId").
+// any element with data-open-setting="cardId"). The section bar fills in the section you're
+// reading as you scroll (a row of chips on a phone, a list down the side on a computer).
 // A card is found by its title, eyebrow, group, the short description under its title and
 // the words in its data-keywords (other names people use: “dark mode”, “white noise”…).
 // The text inside each card's live panel is left out, so a status line doesn't match.
@@ -49,10 +50,86 @@ export function openSetting(id) {
   return true;
 }
 
+// Which section you're reading: the last one whose top has passed `line` (the bottom of the
+// section bar), the first before any has, and the last once the page can't scroll further.
+// sections: [{ id, top, height }] in page order; a hidden one has height 0.
+export function currentSection(sections, line, atEnd = false) {
+  const shown = sections.filter(s => s.height > 0);
+  if (!shown.length) return null;
+  if (atEnd) return shown.at(-1).id;
+  let current = shown[0].id;
+  for (const s of shown) if (s.top <= line) current = s.id;
+  return current;
+}
+// The element Settings scrolls in: the page on a computer, the main column on a phone.
+function scrollerOf(el) {
+  for (let node = el.parentElement; node && node !== document.body; node = node.parentElement) {
+    if (/(auto|scroll)/.test(getComputedStyle(node).overflowY) && node.scrollHeight > node.clientHeight) return node;
+  }
+  return document.scrollingElement || document.documentElement;
+}
+// The section bar follows the page: the section you're reading is filled in (and scrolled
+// into view on a phone, where the chips run off the edge). Tapping a chip marks it at once
+// and holds it while the page glides there.
+function initSectionBar(view) {
+  const bar = view.querySelector('.settings-jump'); if (!bar) return;
+  const chips = [...bar.querySelectorAll('[data-settings-jump]')];
+  const groups = chips.map(chip => document.getElementById(chip.dataset.settingsJump)).filter(Boolean);
+  let current = null, frame = 0, holdUntil = 0;
+  const mark = id => {
+    if (!id || id === current) return; current = id;
+    for (const chip of chips) {
+      const on = chip.dataset.settingsJump === id; chip.classList.toggle('is-current', on);
+      if (on) chip.setAttribute('aria-current', 'true'); else chip.removeAttribute('aria-current');
+    }
+    const chip = chips.find(c => c.dataset.settingsJump === id);
+    if (chip && bar.scrollWidth > bar.clientWidth + 1) bar.scrollTo?.({ left:Math.max(0, chip.offsetLeft - (bar.clientWidth - chip.offsetWidth) / 2), behavior:'smooth' });
+  };
+  const update = () => {
+    frame = 0;
+    if (view.classList.contains('hidden')) return;
+    const scroller = scrollerOf(view), page = scroller === document.scrollingElement || scroller === document.documentElement;
+    const top = page ? 0 : scroller.getBoundingClientRect().top, box = bar.getBoundingClientRect();
+    const across = getComputedStyle(bar).flexDirection !== 'column', inset = page ? 0 : parseFloat(getComputedStyle(scroller).paddingTop) || 0;
+    bar.classList.toggle('is-stuck', across && scroller.scrollTop > 0 && box.top <= top + inset + 2);   // it sticks inside the column's padding
+    if (Date.now() < holdUntil) return;
+    const line = (across ? box.bottom : top) + 32;
+    const atEnd = scroller.scrollTop > 0 && scroller.scrollTop + scroller.clientHeight >= scroller.scrollHeight - 4;
+    mark(currentSection(groups.map(g => { const r = g.getBoundingClientRect(); return { id:g.id, top:r.top, height:g.classList.contains('is-filtered-out') ? 0 : r.height }; }), line, atEnd));
+  };
+  const queue = () => { if (!frame) frame = requestAnimationFrame(update); };
+  document.addEventListener('scroll', queue, { capture:true, passive:true });
+  window.addEventListener('resize', queue);
+  view.querySelector('#settingsSearch')?.addEventListener('input', queue);
+  // A chip glides to its section (the address bar's #hash picks the page, so no plain links).
+  // Cards fill in as they come into view, which can push the section further down on the way,
+  // so it aims again twice as it lands.
+  let landing = 0;
+  const jump = id => {
+    const group = document.getElementById(id); if (!group) return;
+    current = null; mark(id); holdUntil = Date.now() + 2500;
+    const land = tries => {
+      const scroller = scrollerOf(view), page = scroller === document.scrollingElement || scroller === document.documentElement;
+      const want = (page ? 0 : scroller.getBoundingClientRect().top) + (parseFloat(getComputedStyle(group).scrollMarginTop) || 0);
+      const off = group.getBoundingClientRect().top - want, atEnd = scroller.scrollTop + scroller.clientHeight >= scroller.scrollHeight - 4;
+      if (Math.abs(off) > 8 && !(off > 0 && atEnd)) group.scrollIntoView?.({ behavior:'smooth', block:'start' });
+      if (tries > 0) landing = setTimeout(() => land(tries - 1), 650); else { holdUntil = 0; queue(); }
+    };
+    clearTimeout(landing); group.scrollIntoView?.({ behavior:'smooth', block:'start' });
+    landing = setTimeout(() => land(2), 700);
+  };
+  bar.addEventListener('click', event => {
+    const chip = event.target.closest('[data-settings-jump]'); if (!chip) return;
+    event.preventDefault(); jump(chip.dataset.settingsJump);
+  });
+  mark(groups[0]?.id);
+}
+
 export function initSettingsSearch({ showView } = {}) {
   show = showView || null;
   const input = $('settingsSearch'), view = $('view-settings'); if (!input || !view) return;
   const count = $('settingsSearchCount'), empty = $('settingsEmpty'), index = settingsIndex();
+  initSectionBar(view);
   const visible = entry => !entry.card.classList.contains('is-filtered-out') && !entry.card.hidden;
   const apply = () => {
     const q = input.value.trim(), hits = new Set(findSettings(q, index).map(entry => entry.card));
