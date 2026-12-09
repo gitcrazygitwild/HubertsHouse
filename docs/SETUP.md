@@ -204,6 +204,11 @@ How it works (`functions/smart-home.js`):
 - Both collections are server-only under the catch-all rule.
 - Tokens refresh automatically. Because Secret Manager isn't used, a deploy never fails while these are unset.
 
+**Play music** (Devices → Sonos → Music): tiles for the household's **Sonos Favorites** and **Sonos playlists**, with artwork and the service (for example "Spotify"). Pick a room (remembered on this device; otherwise what's playing, otherwise the first) and tap a tile.
+- Spotify music gets here through the Sonos app: open a playlist, album or station, tap ⋯ and choose **Add to Sonos Favorites**. Then tap ↻ on the card. No Spotify developer app or extra sign-in is needed.
+- Server: `sonosDevices` lists `/favorites` (up to 48, https artwork only) and `/playlists` (up to 24). The `favorite` command loads a favorite; the new `playlist` command loads a playlist with `action:'REPLACE'`. It uses the first Sonos household that has speakers, because an account can list an old, empty one first.
+- Searching all of Spotify isn't built. It would need a Spotify developer app and Spotify Connect, and Sonos speakers often don't show up there.
+
 ### Sleep sound on the Sonos
 
 Once Sonos is connected, **Settings → Frankie → Sleep sound on the Sonos** plays "Hush" on the speakers while Frankie sleeps. Choose whether it plays automatically, the volume (default 20) and which speakers (default: every speaker). Today's baby card gets a 🔊 Hush button; while Hush plays, tapping it opens a small panel with Quieter, Louder (steps of 5, from 5 to 60) and Stop. A volume change is saved as the new setting and applied to the playing speakers.
