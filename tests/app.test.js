@@ -6,6 +6,8 @@ import { exportedNames } from './exported-names.js';
 import { strictFirebase } from './strict-firebase.js';
 process.env.TZ = 'America/New_York';
 const read = path => readFile(new URL(`../${path}`,import.meta.url),'utf8');
+// Sets a log window time row the way a phone's time wheel does: "HH:MM", then an input event.
+const pickClock = (doc, w, id, date) => { const input = doc.getElementById(id), d = new Date(date); input.value = `${String(d.getHours()).padStart(2,'0')}:${String(d.getMinutes()).padStart(2,'0')}`; input.dispatchEvent(new w.Event('input', { bubbles:true })); };
 const clean = source => source.replace(/^export \{[^}]*\} from [^;]+;$/gm,'').replace(/^import\b[\s\S]*?;\s*$/gm,'').replace(/\bexport\s+(?=(?:async\s+)?(?:function|const|class|let))/g,'');
 const settle = () => new Promise(r => setTimeout(r,30));
 async function fixture(options = {}) {
@@ -170,11 +172,13 @@ test('sample baby logs support bottles, diapers and sleep without calling a conn
   const dialog=doc.getElementById('babyLogDialog'), save=doc.getElementById('babyLogSave');
   assert.equal(dialog.open,true); assert.equal(doc.getElementById('babyLogTitle').textContent,'Finish sleep'); assert.equal(doc.getElementById('babyLogNotesWrap').hidden,true);
   assert.equal(doc.querySelector('[data-log-fields="sleep-log"]').hidden,false,'the nap timeline is shown');
-  doc.querySelector('#babyLogLengths [data-length="45"]').click(); assert.equal(save.textContent,'Finish 45m sleep');
-  doc.querySelector('[data-time-chips="babyLogEnd"] [data-ago="10"]').click(); assert.equal(save.textContent,'Finish 35m sleep','an earlier wake-up keeps when she fell asleep');
+  const end = () => new Date(doc.getElementById('babyLogEnd').value);
+  assert.equal(doc.getElementById('babyLogEndClock').value, doc.getElementById('babyLogEnd').value.slice(11,16), 'the Woke up row shows the time');
+  pickClock(doc, w, 'babyNapStartClock', +end() - 45 * 60000); assert.equal(save.textContent,'Finish 45m sleep');
+  pickClock(doc, w, 'babyLogEndClock', +end() - 10 * 60000); assert.equal(save.textContent,'Finish 35m sleep','an earlier wake-up keeps when she fell asleep');
   doc.getElementById('babyLogForm').dispatchEvent(new w.Event('submit',{cancelable:true})); await settle();
   assert.equal(dialog.open,false); assert.match(doc.getElementById('babySleep').textContent,/Start sleep/);
-  // The chip was tapped a few seconds ago, so a minute may have turned over since: either minute is right.
+  // The time was picked a few seconds ago, so a minute may have turned over since: either minute is right.
   const woke=[10,11].map(m => new Date(Date.now()-m*60000).toLocaleTimeString([],{hour:'numeric',minute:'2-digit'}).replace(/\s/g,'\\s'));
   assert.match(doc.getElementById('babyStats').textContent,new RegExp(`Awake since (${woke.join('|')})`));
   assert.deepEqual(errors,[]);
@@ -468,15 +472,16 @@ test('quick add logs for Frankie: bottle defaults to the last one, text fills th
   assert.equal(doc.getElementById('babyLogAmount').value, '4.5'); assert.equal(doc.getElementById('babyLogMilk').value, 'Breast Milk');
   assert.ok(Math.abs(new Date(doc.getElementById('babyLogStart').value) - (Date.now() - 20 * 60000)) < 2 * 60000);
   assert.equal(doc.querySelector('[data-pills="babyLogMilk"] [data-value="Breast Milk"]').getAttribute('aria-pressed'), 'true');
-  // Stepper and chips edit the real inputs.
+  // The stepper and the drag bar edit the real input.
+  const amountBar = value => { const s = doc.getElementById('babyLogAmountSlider'); s.value = String(value); s.dispatchEvent(new w.Event('input', { bubbles:true })); };
   doc.querySelector('[data-step="1"]').click(); assert.equal(doc.getElementById('babyLogAmount').value, '5');
-  doc.querySelector('#babyLogAmountChips [data-amount="3"]').click(); assert.equal(doc.getElementById('babyLogAmount').value, '3');
+  amountBar(3); assert.equal(doc.getElementById('babyLogAmount').value, '3');
   doc.getElementById('babyLogForm').dispatchEvent(new w.Event('submit', { cancelable:true })); await settle();
   assert.equal(doc.getElementById('babyLogDialog').open, false); assert.equal(input.value, '');
   // A bottle logged now becomes the default for the next one (a backdated one doesn't).
   doc.querySelector('#view-today [data-baby-log="bottle"]').click();
-  doc.querySelector('#babyLogAmountChips [data-amount="3"]').click(); doc.querySelector('[data-pills="babyLogMilk"] [data-value="Breast Milk"]').click();
-  doc.querySelector('[data-time-chips="babyLogStart"] [data-ago="0"]').click();
+  amountBar(3); doc.querySelector('[data-pills="babyLogMilk"] [data-value="Breast Milk"]').click();
+  assert.equal(doc.getElementById('babyLogStartText').textContent, 'Now');
   doc.getElementById('babyLogForm').dispatchEvent(new w.Event('submit', { cancelable:true })); await settle();
   doc.querySelector('#view-today [data-baby-log="bottle"]').click();
   assert.equal(doc.getElementById('babyLogAmount').value, '3'); assert.equal(doc.getElementById('babyLogMilk').value, 'Breast Milk');
@@ -861,25 +866,37 @@ test('Frankie page: the cats’ windows on a day strip, and a bottle pace tracke
   assert.match(pace.textContent, /Next bottle/);
   assert.deepEqual(errors, []);
 });
-test('logging windows: big Save that says what it will do, tucked-away times, sleep lengths, and a Pump window', async t => {
+test('logging windows: big Save that says what it will do, exact time rows, milk choices, and a Pump window', async t => {
   const {dom,w,doc,errors}=await fixture(); t.after(() => dom.window.close());
-  const save = () => doc.getElementById('babyLogSave').textContent, box = id => doc.getElementById(id).closest('.log-custom-time');
-  // Bottle: Save names the amount; the exact time box is tucked away while a chip is chosen.
+  const save = () => doc.getElementById('babyLogSave').textContent, value = id => doc.getElementById(id).value;
+  // Bottle: Save names the amount; the exact time is right there to tap, with no shortcut chips.
   doc.querySelector('#view-today [data-baby-log="bottle"]').click();
-  assert.match(save(), /^Save \d+(\.\d+)? oz bottle$/); assert.equal(box('babyLogStart').hidden, true);
-  doc.querySelector('[data-time-chips="babyLogStart"] [data-other-time]').click(); assert.equal(box('babyLogStart').hidden, false);
-  doc.querySelector('#babyLogAmountChips [data-amount="3"]').click(); assert.equal(save(), 'Save 3 oz bottle');
+  assert.match(save(), /^Save \d+(\.\d+)? oz bottle$/);
+  assert.equal(value('babyLogStartClock'), value('babyLogStart').slice(11,16)); assert.equal(doc.getElementById('babyLogStartText').textContent, 'Now');
+  assert.equal(doc.querySelector('#babyLogDialog [data-ago], #babyLogDialog [data-length], #babyLogAmountChips, #babyLogDialog .log-custom-time'), null, 'no shortcut chips');
+  pickClock(doc, w, 'babyLogStartClock', Date.now() - 25 * 60000);
+  assert.ok(Math.abs(new Date(value('babyLogStart')) - (Date.now() - 25 * 60000)) < 2 * 60000); assert.match(doc.getElementById('babyLogStartText').textContent, /^2[456] min ago$/);
+  doc.getElementById('babyLogAmount').value = '3'; doc.getElementById('babyLogAmount').dispatchEvent(new w.Event('input', { bubbles:true })); assert.equal(save(), 'Save 3 oz bottle');
+  // Milk: Breast milk or Other; Other opens Formula, Cow, Soy and Something else, and remembers which.
+  const milk = () => value('babyLogMilk'), other = doc.querySelector('[data-milk-other]'), tray = doc.getElementById('babyLogMilkOther');
+  doc.querySelector('[data-pills="babyLogMilk"] [data-value="Breast Milk"]').click();
+  assert.equal(milk(), 'Breast Milk'); assert.equal(tray.hidden, true); assert.equal(other.getAttribute('aria-pressed'), 'false');
+  other.click(); assert.equal(tray.hidden, false); assert.equal(other.getAttribute('aria-expanded'), 'true'); assert.ok(['Formula','Cow Milk','Soy Milk','Other'].includes(milk()));
+  tray.querySelector('[data-value="Soy Milk"]').click(); assert.equal(milk(), 'Soy Milk'); assert.equal(tray.querySelector('[data-value="Soy Milk"]').getAttribute('aria-pressed'), 'true');
+  doc.querySelector('[data-pills="babyLogMilk"] [data-value="Breast Milk"]').click(); assert.equal(tray.hidden, true);
+  other.click(); assert.equal(milk(), 'Soy Milk', 'Other comes back to the last kind chosen');
   assert.equal(doc.getElementById('babyLogZone').textContent, '', 'no time-zone note when the device matches the household');
   doc.getElementById('babyLogClose').click();
   // Diaper: Save names the kind.
   doc.querySelector('#view-today [data-baby-log="diaper"]').click();
   doc.querySelector('[data-pills="babyLogDiaper"] [data-value="poo"]').click(); assert.equal(save(), 'Save dirty diaper');
   doc.getElementById('babyLogClose').click();
-  // Finished sleep: tap how long she slept.
+  // Finished sleep: Fell asleep and Woke up rows, each the exact time.
   doc.querySelector('#view-today [data-baby-log="sleep-log"]').click();
-  doc.querySelector('#babyLogLengths [data-length="90"]').click();
-  assert.equal(new Date(doc.getElementById('babyLogEnd').value) - new Date(doc.getElementById('babyLogStart').value), 90 * 60000);
-  assert.equal(doc.querySelector('#babyLogLengths [data-length="90"]').getAttribute('aria-pressed'), 'true'); assert.equal(save(), 'Save 1h 30m sleep');
+  assert.deepEqual([...doc.querySelectorAll('.nap-block .log-time-name')].map(n => n.textContent), ['Fell asleep', 'Woke up']);
+  pickClock(doc, w, 'babyNapStartClock', +new Date(value('babyLogEnd')) - 90 * 60000);
+  assert.equal(new Date(value('babyLogEnd')) - new Date(value('babyLogStart')), 90 * 60000); assert.equal(save(), 'Save 1h 30m sleep');
+  assert.equal(doc.getElementById('babyLogEndNote').textContent, 'Now');
   doc.getElementById('babyLogClose').click();
   // Pump: a button on Today, both sides with steppers, saved to the Frankie page.
   doc.querySelector('[data-view="frankie"]').click(); await settle();
@@ -1020,39 +1037,43 @@ test('logging windows: drag bars set the time, the amount, how long she slept an
   doc.querySelector('#view-today [data-baby-log="bottle"]').click();
   drag('babyLogStartAgo', -45);
   const near = (got, want) => assert.ok(Math.abs(got - want) <= 1, `${got} vs ${want}`); // times are kept to the minute
-  near(minutesAgo('babyLogStart'), 45); assert.equal(doc.getElementById('babyLogStart').closest('.log-custom-time').hidden, true, 'no exact-time box needed');
+  near(minutesAgo('babyLogStart'), 45); assert.equal(doc.getElementById('babyLogStartClock').value, doc.getElementById('babyLogStart').value.slice(11,16), 'the time row follows the bar');
   assert.match(doc.getElementById('babyLogStartText').textContent, /45m ago|45 min/);
   drag('babyLogAmountSlider', 3.5);
   assert.equal(doc.getElementById('babyLogAmount').value, '3.5'); assert.equal(doc.getElementById('babyLogSave').textContent, 'Save 3.5 oz bottle');
-  // Chips and steppers move the bars too; ml changes the bar's range.
+  // Steppers move the bars too; ml changes the bar's range.
   doc.querySelector('[data-step="1"]').click(); assert.equal(doc.getElementById('babyLogAmountSlider').value, '4');
   doc.getElementById('babyLogUnits').value = 'ml'; doc.getElementById('babyLogUnits').dispatchEvent(new w.Event('input', { bubbles:true }));
   assert.equal(doc.getElementById('babyLogAmountSlider').max, '300'); assert.equal(doc.getElementById('babyLogAmountSlider').step, '5');
   doc.getElementById('babyLogClose').click();
-  // Finished sleep: one timeline. "Woke 10 min ago" keeps the length; the start handle moves with the keys.
+  // Finished sleep: one timeline and two time rows. An earlier wake-up keeps when she fell asleep; the start handle moves with the keys.
   doc.querySelector('#view-today [data-baby-log="sleep-log"]').click();
   assert.equal(doc.querySelector('#babyLogForm .log-when').hidden, true, 'no separate When block for a nap');
   assert.equal(doc.querySelectorAll('#napBar .nap-handle').length, 2);
   const length = () => Math.round((new Date(doc.getElementById('babyLogEnd').value) - new Date(doc.getElementById('babyLogStart').value)) / 60000);
-  doc.querySelector('[data-time-chips="babyLogEnd"] [data-ago="10"]').click();
-  near(minutesAgo('babyLogEnd'), 10); assert.equal(length(), 60, 'woke 10 min ago, still a 1h nap');
+  const wokeAt = () => +new Date(doc.getElementById('babyLogEnd').value);
+  pickClock(doc, w, 'babyLogEndClock', wokeAt() - 10 * 60000);
+  near(minutesAgo('babyLogEnd'), 10); assert.equal(length(), 50, 'woke 10 min earlier, fell asleep at the same time');
   doc.querySelector('#napBar .nap-handle.start').dispatchEvent(new w.KeyboardEvent('keydown', { key:'ArrowLeft', shiftKey:true, bubbles:true }));
-  assert.ok(Math.abs(length() - 90) <= 5, `about 1h 30m now (${length()}m)`); // snapped to the clock's 5-minute marks
-  assert.match(doc.getElementById('napTimes').textContent, /^\d{1,2}:\d{2}\s?[AP]M → \d{1,2}:\d{2}\s?[AP]M$/);
-  doc.querySelector('#babyLogLengths [data-length="120"]').click(); assert.equal(length(), 120);
+  assert.ok(Math.abs(length() - 80) <= 5, `about 1h 20m now (${length()}m)`); // snapped to the clock's 5-minute marks
+  for (const [clock, field] of [['babyNapStartClock', 'babyLogStart'], ['babyLogEndClock', 'babyLogEnd']]) assert.equal(doc.getElementById(clock).value, doc.getElementById(field).value.slice(11,16), 'the rows follow the timeline');
+  pickClock(doc, w, 'babyNapStartClock', wokeAt() - 120 * 60000); assert.equal(length(), 120);
   assert.match(doc.getElementById('babyLogDuration').textContent, /2h 0m of sleep/); assert.equal(doc.getElementById('babyLogSave').textContent, 'Save 2h sleep');
   const fill = parseFloat(doc.querySelector('#napBar .nap-fill').style.width); assert.ok(fill > 20 && fill < 40, `the block covers 2 of about 6 hours (${fill}%)`);
-  doc.querySelector('[data-time-chips="babyLogEnd"] .log-other').click(); assert.equal(doc.querySelector('.nap-exact').hidden, false, 'exact times on request');
+  // Fell asleep after she woke: the window says so, instead of saving a day-long sleep.
+  pickClock(doc, w, 'babyNapStartClock', wokeAt() + 10 * 60000); assert.equal(length(), -10);
+  assert.match(doc.getElementById('babyLogDuration').textContent, /needs to be after/); assert.ok(doc.getElementById('babyLogDuration').classList.contains('is-off'));
+  assert.equal(doc.getElementById('babyLogSave').textContent, 'Save sleep');
   doc.getElementById('babyLogClose').click();
   // Pump: one bar per side.
   doc.querySelector('[data-baby-log="pump"]').click();
   drag('babyLogLeftSlider', 1.75); drag('babyLogRightSlider', 3);
   assert.deepEqual([doc.getElementById('babyLogLeft').value, doc.getElementById('babyLogRight').value], ['1.75', '3']);
   assert.equal(doc.getElementById('babyLogSave').textContent, 'Save 4.75 oz pump');
-  // Editing an old log at an exact time still shows the exact box.
+  // An older time shows exactly in the row, past the drag bar's reach.
   doc.getElementById('babyLogStart').value = (() => { const d = new Date(Date.now() - 6 * 3600000 - 7 * 60000); return new Date(+d - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16); })();
   doc.getElementById('babyLogStart').dispatchEvent(new w.Event('input', { bubbles:true }));
-  assert.equal(doc.getElementById('babyLogStart').closest('.log-custom-time').hidden, false);
+  assert.equal(doc.getElementById('babyLogStartClock').value, doc.getElementById('babyLogStart').value.slice(11,16)); assert.match(doc.getElementById('babyLogStartText').textContent, /^6h [78]m ago$/);
   assert.equal(doc.getElementById('babyLogStartAgo').value, '-240', 'the bar stops at its end');
   assert.deepEqual(errors, []);
 });
