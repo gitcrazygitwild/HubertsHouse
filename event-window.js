@@ -80,8 +80,9 @@ function openDetailsModal(payload) {
 
   detailsBackdrop?.classList.remove("hidden");
   ctx.scrollToTopSafely(detailsScroll);
-  // flights.js shows a flight number's status here, or offers to track it.
-  window.dispatchEvent(new CustomEvent('hh:details', { detail:{ id:payload.id, title:payload.title || '', start:payload.start, allDay:!!payload.allDay, extendedProps:{ sourceId:payload.id, notes:notesVal, location:detailsWhere.location } } }));
+  // flights.js shows a flight number's status here, or offers to track it;
+  // doctor-view.js offers Frankie's two-week summary for her doctor's visits.
+  window.dispatchEvent(new CustomEvent('hh:details', { detail:{ id:payload.id, title:payload.title || '', start:payload.start, allDay:!!payload.allDay, type:payload.type || 'general', withFrankie:!!(original?.withFrankie ?? payload.withFrankie), extendedProps:{ sourceId:payload.id, notes:notesVal, location:detailsWhere.location } } }));
 }
 
 function closeDetailsModal() {
@@ -192,6 +193,9 @@ document.getElementById('evtTitleHint')?.addEventListener('click', () => {
   titleHint(null); updateEventOverlap();
   showNotice(`Set to ${describeDraft(draft).split(' · ').slice(1, 3).join(' · ')}.`);
 });
+// Tells trip-pack.js (the packing-list offer) the window opened or its dates moved; dates
+// set by the chips and dial change hidden fields, which fire no input events of their own.
+function formChanged(opened) { window.dispatchEvent(new CustomEvent('hh:event-form', { detail:{ opened } })); }
 export function openEventModal(payload) {
   const isEdit = payload.mode === "edit";
 
@@ -247,7 +251,7 @@ export function openEventModal(payload) {
   cloudEventBaseline=cloudDraftKey();
 
   backdrop?.classList.remove("hidden");
-  updateEventOverlap();
+  updateEventOverlap(); formChanged(true);
 
   ctx.scrollToTopSafely(editScroll);
   setTimeout(() => (evtTitle?.disabled ? evtOwner : evtTitle)?.focus(), 0);
@@ -495,7 +499,7 @@ function maybeAutofillChecklist(type) {
 }
 
 export function initDateEditor() {
-  eventDateEditor = initEventDateEditor({onChange:updateEventOverlap});
+  eventDateEditor = initEventDateEditor({onChange:()=>{ updateEventOverlap(); formChanged(false); }});
 }
 export function wireEventWindow() {
   modalClose?.addEventListener("click", closeModal);

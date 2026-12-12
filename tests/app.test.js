@@ -124,6 +124,9 @@ async function fixture(options = {}) {
   await module('reminders-settings.js',['initReminders','remindersHTML','pushSupport','keyBytes']);
   await module('sleep-sound-settings.js',['initSleepSound','sleepSoundHTML','nowPlayingText','streamBase']);
   await module('flights.js',['initFlights','flightCardHTML','flightsPanelHTML','flightSettingsHTML','sampleFlights','upcomingFlights'],'const esc=escapeHTML;');
+  await module('doctor-summary.js');
+  await module('doctor-view.js',[],'const esc=escapeHTML;');
+  await module('trip-pack.js');
   await module('features.js',['startParts','featureParts','startFeatures','showStartupProblems','startupProblemText']);
   if (options.breakPart) { const real = w[options.breakPart]; w[options.breakPart] = () => { const e = new Error('broken on purpose'); e.code = 'invalid-argument'; throw e; }; w.__realPart = real; }
   await module('event-window.js',['connectEventWindow','initDateEditor','wireEventWindow','openEventModal','openTaskModal','persistMovedEvent','updateEventOverlap','defaultCalendar','drawDetailsWhere']);
@@ -1116,6 +1119,65 @@ test('asking the house a question in the quick-add box answers it instead of add
   assert.equal(doc.getElementById('quickAddPreview').textContent,'↵ Ask Hubert’s House');
   form.dispatchEvent(new dom.window.Event('submit',{bubbles:true,cancelable:true})); await settle();
   assert.match(box.querySelector('.ask-a').textContent,/^Frankie has been awake for /);
+  assert.deepEqual(errors,[]);
+});
+
+test('For the doctor: Frankie’s last two weeks from her page, ⌘K and a checkup in the calendar', async t => {
+  const {dom,w,doc,errors}=await fixture(); t.after(() => dom.window.close()); await settle();
+  const button=doc.querySelector('[data-doctor-open]'), dialog=doc.getElementById('doctorDialog');
+  assert.equal(button.disabled,false,'ready once the sample logs are in');
+  button.click();
+  assert.equal(dialog.open,true); assert.match(doc.getElementById('doctorTitle').textContent,/Frankie’s last two weeks/);
+  assert.match(doc.getElementById('doctorHeading').textContent,/^Frankie, .+ · \w{3} \d+ – \w{3} \d+/);
+  const labels=[...doc.querySelectorAll('#doctorRows dt')].map(dt=>dt.textContent);
+  for (const label of ['Sleep a day','Naps','Bedtime','Longest stretch at night','Milk a day']) assert.ok(labels.includes(label),`${label} in ${labels}`);
+  let copied='';
+  Object.defineProperty(w.navigator,'clipboard',{configurable:true,value:{writeText:async text=>{copied=text;}}});
+  doc.getElementById('doctorCopy').click(); await settle();
+  assert.match(copied,/averages from her Huckleberry logs\nSleep a day: \d+h \d+m/); assert.match(doc.getElementById('doctorNote').textContent,/^Copied/);
+  Object.defineProperty(w.navigator,'clipboard',{configurable:true,value:{writeText:async()=>{throw new Error('denied');}}});
+  doc.getElementById('doctorCopy').click(); await settle();
+  assert.ok(doc.getElementById('doctorNote').classList.contains('is-fallback')); assert.match(doc.getElementById('doctorNote').textContent,/Milk a day:/);
+  doc.getElementById('doctorClose').click(); assert.equal(dialog.open,false);
+  // A checkup for Frankie in an event's details offers it; the dentist doesn't.
+  const box=doc.getElementById('detailsDoctor'), checkup=w.__testApp.getDocs().find(d=>d.title==='Frankie’s checkup');
+  assert.ok(checkup,'the preview has a checkup');
+  w.dispatchEvent(new w.CustomEvent('hh:details',{detail:{id:checkup.id,title:checkup.title,type:checkup.type,withFrankie:true,extendedProps:{sourceId:checkup.id,notes:'',location:''}}}));
+  assert.equal(box.hidden,false); assert.match(box.textContent,/For the doctor/);
+  box.querySelector('[data-doctor-open]').click(); assert.equal(dialog.open,true); dialog.close();
+  w.dispatchEvent(new w.CustomEvent('hh:details',{detail:{id:'d',title:'Dentist',type:'appointment',withFrankie:false,extendedProps:{sourceId:'d',notes:'',location:''}}}));
+  assert.equal(box.hidden,true);
+  // ⌘K finds it.
+  doc.dispatchEvent(new w.KeyboardEvent('keydown',{key:'k',ctrlKey:true,bubbles:true}));
+  const input=doc.getElementById('paletteInput'); input.value='doctor'; input.dispatchEvent(new w.Event('input'));
+  assert.match(doc.querySelector('#paletteList [aria-selected="true"]').textContent,/For the doctor/);
+  assert.deepEqual(errors,[]);
+});
+
+test('Trips offer a packing list that knows Frankie, the cats and the house; other plans don’t', async t => {
+  const {dom,w,doc,errors}=await fixture(); t.after(() => dom.window.close()); await settle();
+  const trip=w.__testApp.getDocs().find(d=>d.title==='A weekend away'), pack=doc.getElementById('eventPack'), button=doc.getElementById('eventPackBtn');
+  w.openFromPanel(trip.id);
+  assert.equal(pack.hidden,false); assert.match(button.textContent,/^🧳 Add a packing list \(\d+\)$/);
+  button.click();
+  const items=[...doc.querySelectorAll('#checklist .checkitem input[type="text"]')].map(input=>input.value);
+  assert.ok(items.some(text=>/^🍼 Formula for \d+ oz$/.test(text)),items.join('\n'));
+  assert.ok(items.some(text=>/^🧷 \d+ diapers, wipes, cream$/.test(text)));
+  assert.ok(items.includes('🐈 Cat sitter, 1 night'),items.join('\n'));
+  assert.ok(items.includes('🔇 Turn off Hush auto-start'),'the preview’s Hush plays when Frankie falls asleep');
+  assert.equal(doc.getElementById('eventMore').open,true);
+  assert.equal(button.disabled,true); assert.equal(button.textContent,'🧳 Packing list added');
+  assert.match(doc.getElementById('eventPackNote').textContent,/^Added \d+ things to the checklist below\. .*turn off “Play when Frankie falls asleep”/);
+  doc.getElementById('saveBtnTop').click(); await settle();
+  const saved=w.__testApp.getDocs().find(d=>d.id===trip.id);
+  assert.ok(saved.checklist.some(item=>item.text.startsWith('🐈 Cat sitter')),'saved with the event');
+  // A plain plan has no offer until it reads like a trip.
+  doc.getElementById('quickEvent').click();
+  assert.equal(pack.hidden,true);
+  const title=doc.getElementById('evtTitle'); title.value='Beach day with Frankie'; title.dispatchEvent(new w.Event('input',{bubbles:true}));
+  assert.equal(pack.hidden,false); assert.equal(button.disabled,false); assert.equal(doc.getElementById('eventPackNote').textContent,'');
+  title.value='Dentist'; title.dispatchEvent(new w.Event('input',{bubbles:true}));
+  assert.equal(pack.hidden,true);
   assert.deepEqual(errors,[]);
 });
 

@@ -24,6 +24,8 @@ import { initReminders } from './reminders-settings.js';
 import { initSleepSound } from './sleep-sound-settings.js';
 import { initFlights } from './flights.js';
 import { initRecentEvents } from './recent-events.js';
+import { initDoctor } from './doctor-view.js';
+import { initTripPack } from './trip-pack.js';
 
 const describe = error => String(error?.code || error?.name || 'error').replace(/^[a-z]+\//, '');
 
@@ -49,6 +51,8 @@ export function featureParts({ app = null, db = null, demo = false, startUpgrade
   return [
     ['Quick add and Now & Next', () => startUpgrades()],
     ['Hunches', () => initHypotheses({ store:demo ? memoryHypotheses(sampleHunches) : hypothesisStore(db) })],
+    ['For the doctor', () => initDoctor()], // listens before Huckleberry's first draw
+    ['Packing lists', () => initTripPack()], // before Huckleberry, Thermostat and Sleep sound say what they know
     ['Huckleberry', () => demo ? initHuckleberry(null, { demo:true }) : initHuckleberry(app, { predictions:predictionStore(db) })],
     ['Morning email settings', () => initNewsletterSettings(app)],
     ['Siri settings', () => initSiriSettings(app)],

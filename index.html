@@ -282,7 +282,7 @@
         </div></details>
       </section>
       <section id="view-frankie" class="house-view hidden" aria-label="Frankie">
-        <div class="view-intro"><div><span class="eyebrow frankie-eyebrow">LITTLE MOMENTS, BIG LOVE</span><h2>Frankie, by the numbers.</h2><p>Sleep, bottles, and which nap prediction knows her best.</p></div><div class="frankie-actions"><button class="btn" type="button" data-baby-log="bottle" disabled>＋ Bottle</button><button class="btn" type="button" data-baby-log="sleep-log" disabled>＋ Finished sleep</button><button class="btn" type="button" id="frankieShare" disabled>↗ Share her day</button><button class="btn week-story-btn" type="button" data-week-story disabled>▶ Her week</button></div></div>
+        <div class="view-intro"><div><span class="eyebrow frankie-eyebrow">LITTLE MOMENTS, BIG LOVE</span><h2>Frankie, by the numbers.</h2><p>Sleep, bottles, and which nap prediction knows her best.</p></div><div class="frankie-actions"><button class="btn" type="button" data-baby-log="bottle" disabled>＋ Bottle</button><button class="btn" type="button" data-baby-log="sleep-log" disabled>＋ Finished sleep</button><button class="btn" type="button" id="frankieShare" disabled>↗ Share her day</button><button class="btn week-story-btn" type="button" data-week-story disabled>▶ Her week</button><button class="btn" type="button" data-doctor-open disabled>🩺 For the doctor</button></div></div>
         <p id="frankieShareNote" class="frankie-share-note" aria-live="polite"></p>
         <div id="frankieEmpty" class="frankie-empty" hidden></div>
         <div id="frankieContent"><div class="frankie-status" id="frankieStatus"></div>
@@ -422,7 +422,7 @@
       <div id="detailsScroll" class="modal-scroll">
         <div class="details-hero">
           <div id="detailsTitle" class="details-title">—</div>
-          <div id="detailsWhen" class="tiny muted">—</div><div id="detailsWhere" class="details-where" hidden></div><div id="detailsFlight" class="details-flight" hidden></div><div id="detailsSource" class="tiny muted"></div>
+          <div id="detailsWhen" class="tiny muted">—</div><div id="detailsWhere" class="details-where" hidden></div><div id="detailsFlight" class="details-flight" hidden></div><div id="detailsDoctor" class="details-flight" hidden></div><div id="detailsSource" class="tiny muted"></div>
         </div>
 
         <div class="details-grid">
@@ -500,6 +500,7 @@
             <span>Who (custom)</span>
             <input id="evtOwnerCustom" type="text" placeholder="Type a name…" />
           </label>
+          <div id="eventPack" class="event-pack" hidden><button type="button" id="eventPackBtn" class="btn btn-ghost">🧳 Add a packing list</button><small id="eventPackNote" class="muted" aria-live="polite"></small></div>
           <details id="eventMore" class="event-more"><summary><span class="event-section-label">More</span><small>Type, repeat, calendar, checklist, notes</small></summary>
             <div class="event-more-grid"><label class="field">
               <span>Type</span>
@@ -646,6 +647,14 @@
     <p id="standaloneChecklistError" class="form-error" role="alert"></p><div class="modal-actions"><button id="cancelStandaloneChecklist" type="button" class="btn">Cancel</button><button id="saveStandaloneChecklist" type="submit" class="btn btn-primary">Create checklist</button></div>
   </form></dialog>
   <dialog id="paletteDialog" class="palette-dialog" aria-label="Search and actions"><div class="palette-search"><span aria-hidden="true">⌕</span><input id="paletteInput" role="combobox" aria-expanded="true" aria-controls="paletteList" aria-autocomplete="list" placeholder="Search plans, jump anywhere, or type “Brunch Sun 11am”…" autocomplete="off" /><kbd>esc</kbd></div><ul id="paletteList" class="palette-list" role="listbox"></ul><div class="palette-foot"><span><kbd>↑</kbd><kbd>↓</kbd> move</span><span><kbd>↵</kbd> choose</span><span><kbd><span data-mod-key>⌘</span>K</kbd> toggle</span></div></dialog>
+  <dialog id="doctorDialog" class="baby-dialog log-sheet doctor-sheet" aria-labelledby="doctorTitle"><form method="dialog" class="doctor-form">
+    <header class="log-head"><span class="log-icon" aria-hidden="true">🩺</span><div><span class="eyebrow">FOR THE DOCTOR</span><h2 id="doctorTitle">Frankie’s last two weeks</h2></div><button type="button" class="log-close" id="doctorClose" aria-label="Close">✕</button></header>
+    <p id="doctorHeading" class="doctor-heading"></p>
+    <div id="doctorRows" class="doctor-rows"></div>
+    <p class="tiny muted doctor-fine">Averages of the days with something logged in Huckleberry, so a missed log shows up here too. Arrows compare with the two weeks before.</p>
+    <p id="doctorNote" class="frankie-share-note" aria-live="polite"></p>
+    <div class="log-actions"><button type="button" class="btn" id="doctorCopy">Copy</button><button type="button" class="btn btn-primary" id="doctorShare">↗ Share</button></div>
+  </form></dialog>
   <dialog id="babyLogDialog" class="baby-dialog log-sheet" aria-labelledby="babyLogTitle"><form id="babyLogForm">
     <header class="log-head"><span class="log-icon" id="babyLogIcon" aria-hidden="true">🍼</span><div><span class="eyebrow" id="babyLogFor">FOR FRANKIE</span><h2 id="babyLogTitle">Bottle</h2></div><button type="button" class="log-close" id="babyLogClose" aria-label="Close">✕</button></header>
     <input id="babyLogKind" type="hidden" /><input id="babyLogStart" type="hidden" /><input id="babyLogEnd" type="hidden" />

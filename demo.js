@@ -39,6 +39,7 @@ export function demoEvents() {
     { id: 'sample7', title: 'Dentist', start: date(3,9), end: date(3,10), owner: 'hanry', type: 'appointment', createdAt: ago(2 * 60) },
     { id: 'sample8', title: 'Movie night at home', start: date(4,19), end: date(4,21), owner: 'both', type: 'general' },
     { id: 'sample9', title: 'A weekend away', start: date(5,0), end: date(6,0), owner: 'both', type: 'trip', allDay: true, location: 'Nags Head, NC', createdAt: ago(3 * 24 * 60) },
+    { id: 'sample14', title: 'Frankie’s checkup', start: date(9,10), end: date(9,11), owner: 'karena', type: 'appointment', withFrankie: true, location: 'Richmond Pediatrics' },
     { id: 'sample10', title: 'Lunch with friends', start: date(7,12), end: date(7,14), owner: 'karena', type: 'party', createdAt: ago(26 * 60) },
     { id: 'sample11', title: 'Fresh air & a long walk', start: date(8,10), end: date(8,12), owner: 'hanry', type: 'general' },
     { id: 'sample12', title: 'Dinner with the family', start: date(11,17), end: date(11,20), owner: 'both', type: 'party' },

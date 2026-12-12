@@ -111,3 +111,8 @@
 /* iPhones force text boxes to at least 16px (to stop zooming); the title stays a headline. */
 #eventForm input.event-title-input { font-size:28px !important; }
 @media (max-width:650px) { .dial-wrap { width:min(228px, 64vw); } }
+/* The packing-list offer on trips (trip-pack.js). */
+.event-pack { display:flex; flex-wrap:wrap; align-items:center; gap:6px 12px; }
+.event-pack .btn { padding:9px 14px; }
+.event-pack small { font-size:12px; line-height:1.4; flex:1 1 180px; }
+.event-pack small:empty { display:none; }
