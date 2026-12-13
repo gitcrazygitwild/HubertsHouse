@@ -28,7 +28,11 @@ test('flight numbers: codes, ICAO codes and airline names; words and times don�
   assert.deepEqual(m.findFlights('Southwest #456 then Delta flight 88').map(f => f.ident), ['WN456', 'DL88']);
   assert.deepEqual(m.findFlights('flight AS 12').map(f => f.ident), ['AS12'], 'Alaska needs “flight” in front');
   assert.deepEqual(m.findFlights('Standup 9 AM 10, then AS 12 copies'), [], 'AM and AS on their own are words');
-  assert.deepEqual(m.findFlights('aa 1234 at UA 10:30'), [], 'lower-case codes and clock times aren’t flights');
+  assert.deepEqual(m.findFlights('meet aa 1234 at UA 10:30'), [], 'lower-case codes in a sentence and clock times aren’t flights');
+  // A phone capitalizes only the first letter of a note: at the start of a line, any case counts.
+  assert.deepEqual(m.findFlights('Aa1234').map(f => f.ident), ['AA1234']);
+  assert.deepEqual(m.findFlights('Confirmation ABC123\n  ua 567 at 7am\nDl 88').map(f => f.ident), ['UA567', 'DL88']);
+  assert.deepEqual(m.findFlights('As 12 of us are going\nAm 10 ok?\nua 10:30'), [], 'word-like codes and clock times still don’t');
 });
 
 test('reading AeroAPI: keep what we use and pick the flight on the right day', () => {

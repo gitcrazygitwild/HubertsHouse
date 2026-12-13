@@ -50,6 +50,8 @@ export function findFlights(text) {
   for (const m of source.matchAll(new RegExp(`\\b(?:flight|flt)\\.?\\s*#?\\s*(${codes})\\s*-?\\s*(\\d{1,4})\\b`, 'gi'))) add(m.index, m[1].toUpperCase(), m[2]);
   // "AA 1234", "UA567", "B6 123" (capital codes only, so words don't count)
   for (const m of source.matchAll(new RegExp(`(?<![A-Za-z0-9])(${codes})\\s?-?\\s?(\\d{1,4})(?![\\d:])`, 'g'))) if (!BARE_SKIP.has(m[1])) add(m.index, m[1], m[2]);
+  // Any case at the start of a line, where a phone capitalizes only the first letter: "Aa1234", "ua 567 at 7am".
+  for (const m of source.matchAll(new RegExp(`^[ \\t]*#?[ \\t]*(${codes})[ \\t]?-?[ \\t]?(\\d{1,4})(?![\\d:])`, 'gim'))) if (!BARE_SKIP.has(m[1].toUpperCase())) add(m.index, m[1].toUpperCase(), m[2]);
   // "American 1234", "Delta flight 123", "Southwest #456", "United Airlines 88"
   for (const [name, code] of NAMES) for (const m of source.matchAll(new RegExp(`\\b${escapeRe(name)}(?:\\s+Air(?:lines|ways)?)?\\s*(?:flight|flt)?\\s*#?\\s*(\\d{1,4})\\b(?!:)`, 'gi'))) add(m.index, code, m[1]);
   return [...found.values()].sort((a, b) => a.index - b.index).map(({ index, ...rest }) => rest);
