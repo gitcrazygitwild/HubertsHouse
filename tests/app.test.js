@@ -1258,14 +1258,14 @@ test('Settings search narrows the cards, and ⌘K or a link opens Settings at on
   type('flights'); assert.deepEqual(shown(),['flightSettings','remindersSettings']); assert.equal(count.textContent,'2 matches');
   type('kayak'); assert.deepEqual(shown(),[]); assert.equal(empty.hidden,false); assert.match(empty.textContent,/No settings match “kayak”/);
   input.dispatchEvent(new w.KeyboardEvent('keydown',{key:'Escape',bubbles:true}));
-  assert.equal(input.value,''); assert.equal(shown().length,19); assert.equal(empty.hidden,true); assert.equal(count.textContent,'');
+  assert.equal(input.value,''); assert.equal(shown().length,20); assert.equal(empty.hidden,true); assert.equal(count.textContent,'');
   // ⌘K finds a setting from any page and opens Settings at that card.
   doc.querySelector('[data-view="today"]').click(); type('white');
   doc.dispatchEvent(new w.KeyboardEvent('keydown',{key:'k',ctrlKey:true,bubbles:true}));
   const palette=doc.getElementById('paletteInput'); palette.value='white noise'; palette.dispatchEvent(new w.Event('input'));
   const pick=[...doc.querySelectorAll('#paletteList [data-index]')].find(li => /Sleep sound on the Sonos/.test(li.textContent)); assert.ok(pick,'the Hush card is offered');
   pick.click(); await settle(); await new Promise(r => w.requestAnimationFrame(r));
-  assert.equal(w.location.hash,'#settings'); assert.equal(input.value,'','opening a card clears the search'); assert.equal(shown().length,19);
+  assert.equal(w.location.hash,'#settings'); assert.equal(input.value,'','opening a card clears the search'); assert.equal(shown().length,20);
   assert.ok(doc.getElementById('sleepSoundSettings').classList.contains('is-found'));
   // Any data-open-setting link does the same.
   doc.querySelector('[data-view="today"]').click();
@@ -1390,6 +1390,6 @@ test('Hubert’s House Radio: Today’s player right after the calendar, read al
   // ⌘K finds it.
   doc.dispatchEvent(new w.KeyboardEvent('keydown',{key:'k',ctrlKey:true,bubbles:true}));
   const input=doc.getElementById('paletteInput'); input.value='radio'; input.dispatchEvent(new w.Event('input'));
-  assert.match(doc.querySelector('#paletteList [aria-selected="true"]').textContent,/Play Hubert’s House Radio/);
+  assert.match(doc.querySelector('#paletteList [aria-selected="true"]').textContent,/Radio: play today’s show/);
   assert.deepEqual(errors,[]);
 });

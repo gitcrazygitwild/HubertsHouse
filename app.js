@@ -234,7 +234,7 @@ function startUpgrades() {
       { group:'Frankie', icon:'＋', label:'Log a finished sleep', keywords:'nap', run:() => babyLog('sleep-log') },
       { group:'Frankie', icon:'♡', label:'Log a diaper', keywords:'change wet dirty', run:() => babyLog('diaper') },
       { group:'Frankie', icon:'🩺', label:'For the doctor: her last two weeks', keywords:'pediatrician checkup well visit summary averages', run:() => document.querySelector('[data-doctor-open]')?.click() },
-      { group:'Actions', icon:'📻', label:'Play Hubert’s House Radio', keywords:'radio podcast listen show audio morning briefing news', run:() => playRadio() },
+      { group:'Actions', icon:'📻', label:'Radio: play today’s show', keywords:'hubert’s house radio podcast listen audio morning briefing news', run:() => playRadio() },
       { group:'Actions', icon:'◐', label:'Toggle dark mode', keywords:'theme night light', run:() => click('themeToggle') },
       { group:'Actions', icon:'⛶', label:'Monitor mode', keywords:'fullscreen display kiosk', run:() => click('displayBtn') }
     ]
