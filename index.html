@@ -17,7 +17,7 @@
   <link rel="stylesheet" href="./styles.css?v=20261115_v7" />
   <link rel="stylesheet" href="./home.css?v=20261115_v7" />
   <link rel="stylesheet" href="./calendar.css?v=20261115_v7" />
-  <link rel="stylesheet" href="./home-upgrades.css?v=20261115_v7" />
+  <link rel="stylesheet" href="./home-upgrades.css?v=20261213_v8" />
   <link rel="stylesheet" href="./compact.css?v=20261115_v7" />
   <link rel="stylesheet" href="./home-calendar.css?v=20261115_v7" />
   <link rel="stylesheet" href="./connected-home.css?v=20261115_v7" />
@@ -119,6 +119,7 @@
           <div class="home-calendar-footer"><span id="homeCalendarSummary" role="status"></span><span>Click a day to add · drag across days for a longer plan · click a plan to edit.</span></div>
         </section>
         <div class="today-smart"><form id="quickAddForm" class="smart-add" autocomplete="off"><label class="sr-only" for="quickAddInput">Add a plan in your own words</label><span class="smart-add-spark" aria-hidden="true">✨</span><input id="quickAddInput" maxlength="200" placeholder="Add a plan, log for Frankie, or ask — “when did she last eat?”" /><button type="submit" class="btn btn-primary">Add</button><p id="quickAddPreview" class="smart-add-preview" aria-live="polite"></p></form><div id="askAnswer" class="ask-answer" role="status" aria-live="polite" hidden></div></div>
+        <section id="radioCard" class="home-card radio-card" aria-labelledby="radioTitle"><div class="radio-row"><button type="button" class="radio-play" id="radioPlay" aria-label="Play Hubert’s House Radio">▶</button><div class="radio-text"><span class="eyebrow">📻 HUBERT’S HOUSE RADIO</span><h2 id="radioTitle">Today’s show</h2><p id="radioMeta" class="radio-meta">Weather, plans, Frankie and the cats, read by Hubert, Mia and Mack.</p></div></div><div id="radioPanel" class="radio-panel" aria-live="polite" hidden></div></section>
         <section class="baby-card" aria-labelledby="babyTitle">
           <div class="baby-heading"><div><span class="eyebrow">LITTLE MOMENTS, BIG LOVE</span><h2 id="babyTitle">Little rhythms, together.</h2></div><div class="baby-heading-actions"><span class="status-badge" id="babyBadge">Connect Huckleberry</span><button type="button" class="text-link" id="babySettings">Baby settings →</button></div></div>
           <div id="babyStrip" class="baby-strip" hidden></div><div class="baby-predictions" id="babyPredictions"></div><div id="babyScore"></div><div class="baby-stats" id="babyStats"></div>
@@ -383,6 +384,7 @@
         <div class="settings-group" id="settingsAlerts"><h2 class="settings-group-title"><span aria-hidden="true">🔔</span> Reminders &amp; email</h2>
           <section id="remindersSettings" class="home-card settings-card" data-keywords="notifications push alerts phone bins trash bath bottle nap flights notify"><div class="eyebrow">A TAP ON THE SHOULDER</div><h2>Reminders on this phone</h2><p>Bins out tonight, bath night, Frankie’s next bottle and nap time, and your flights, as notifications on this phone. Each phone chooses its own.</p><div id="remindersPanel"></div></section>
           <section id="newsletterSettings" class="home-card settings-card" data-keywords="email morning digest inbox newsletter send"><div class="eyebrow">GOOD MORNING, IN YOUR INBOX</div><h2>Morning newsletter</h2><p>Each morning at 6:30, a digest of the home page lands in your inbox: weather, today’s plans, Frankie’s night and yesterday’s ounces, the nap challenge, chores, free date nights, and the dad joke of the day.</p><div id="newsletterPanel"></div></section>
+          <section id="radioSettings" class="home-card settings-card" data-keywords="radio podcast listen audio show voice claude morning briefing play key writer google"><div class="eyebrow">ON THE AIR</div><h2>Hubert’s House Radio</h2><p>A few minutes of your day read by Hubert, Mia and Mack: weather, plans, what’s new on the calendar, Frankie’s night and naps, the cats’ challenges, news, the word and joke of the day. Press play on Today whenever you like. Claude writes the show at 5:52 each morning and checks again at 6:22; if neither works, the free quick version is made at 6:40.</p><div id="radioSettingsPanel"></div></section>
         </div>
         <div class="settings-group" id="settingsDevices"><h2 class="settings-group-title"><span aria-hidden="true">🐈</span> Pets &amp; devices</h2>
           <section id="litterSettings" class="home-card settings-card" data-keywords="litter robot whisker cats litter box drawer weight"><div class="eyebrow">THE CATS’ CORNER</div><h2>Litter-Robot</h2><p>See the waste drawer and litter level, the cats’ weights, and start a clean, on the Devices page.</p><div id="litterSettingsPanel"></div></section>

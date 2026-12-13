@@ -26,6 +26,7 @@ import { initFlights } from './flights.js';
 import { initRecentEvents } from './recent-events.js';
 import { initDoctor } from './doctor-view.js';
 import { initTripPack } from './trip-pack.js';
+import { initRadio } from './radio.js';
 
 const describe = error => String(error?.code || error?.name || 'error').replace(/^[a-z]+\//, '');
 
@@ -70,6 +71,7 @@ export function featureParts({ app = null, db = null, demo = false, startUpgrade
     ['Reminders', () => initReminders(app, { demo })],
     ['Sleep sound', () => initSleepSound(app, { demo })],
     ['Flights', () => initFlights(app, { demo, store:demo ? null : flightStore(db), getEvents })],
+    ['Radio', () => initRadio(app, { demo })],
     ['Recently added', () => initRecentEvents({ getDocs, openEvent })],
     ['Connections', () => initHealth({ store:demo ? memoryHealthStore(sampleHealth()) : healthStore(db) })]
   ];

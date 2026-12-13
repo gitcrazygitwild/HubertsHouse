@@ -30,7 +30,7 @@ actual=$(gcloud projects describe "$PROJECT" --format='value(projectNumber)')
 [ "$actual" = "$PROJECT_NUMBER" ] || { echo "Project number is $actual, expected $PROJECT_NUMBER. Stopping."; exit 1; }
 
 echo "== Turning on the Google APIs this needs"
-gcloud services enable iamcredentials.googleapis.com sts.googleapis.com cloudresourcemanager.googleapis.com cloudscheduler.googleapis.com --quiet
+gcloud services enable iamcredentials.googleapis.com sts.googleapis.com cloudresourcemanager.googleapis.com cloudscheduler.googleapis.com texttospeech.googleapis.com --quiet
 
 echo "== Creating the deploy account ($SA)"
 gcloud iam service-accounts describe "$SA" >/dev/null 2>&1 ||

@@ -20,6 +20,8 @@ import { createSleepSound, SleepSoundError } from './sleep-sound.js';
 import { streamResponse } from './sleep-stream.js';
 import { createFlights, FlightError } from './flights.js';
 import { createThermostat, ThermostatError } from './thermostat.js';
+import { createRadio, createVoice, RadioError } from './radio.js';
+import { radioFacts } from './radio-facts.js';
 initializeApp();
 const db = getFirestore();
 const assignments = createAssignmentStore(db);
@@ -36,7 +38,7 @@ function endpoint(handler, extra = {}) {
     catch (error) {
       if (error instanceof HttpsError) throw error;
       if(error instanceof HuckleberryError && error.details?.service==='huckleberry') warn('Huckleberry request rejected',{operation:error.details.operation || 'authentication',reason:error.details.reason,...(error.details.httpStatus !== undefined ? {httpStatus:error.details.httpStatus} : {}),...(error.details.grpcCode !== undefined ? {grpcCode:error.details.grpcCode} : {})});
-      if (error instanceof CalendarError || error instanceof HuckleberryError || error instanceof NewsletterError || error instanceof SmartHomeError || error instanceof LitterRobotError || error instanceof PetLibroError || error instanceof PublixError || error instanceof PushError || error instanceof SleepSoundError || error instanceof FlightError || error instanceof ThermostatError) throw new HttpsError(error.code,error.message,error instanceof HuckleberryError ? error.details : undefined);
+      if (error instanceof CalendarError || error instanceof HuckleberryError || error instanceof NewsletterError || error instanceof SmartHomeError || error instanceof LitterRobotError || error instanceof PetLibroError || error instanceof PublixError || error instanceof PushError || error instanceof SleepSoundError || error instanceof FlightError || error instanceof ThermostatError || error instanceof RadioError) throw new HttpsError(error.code,error.message,error instanceof HuckleberryError ? error.details : undefined);
       // Never log request bodies, credentials, calendar data, or raw provider errors.
       throw new HttpsError('unavailable','The connected service is temporarily unavailable. Try again shortly.');
     }
@@ -544,4 +546,34 @@ export const flights = endpoint((uid, input) => flightService.handle(uid, input)
 export const flightWatch = onSchedule({ schedule:'*/15 * * * *', timeZone:HOUSE_TZ, region:'us-central1', secrets:[encryptionKey], timeoutSeconds:240, memory:'256MiB', cpu:'gcf_gen1', maxInstances:1, retryCount:0 }, async () => {
   const result = await flightService.watch().catch(error => { warn('Flight check failed', { code:error?.code || null }); return null; });
   if (result?.checked || result?.leave) info('Flights checked', result);
+});
+
+// ---------- Hubert’s House Radio ----------
+// A few minutes of the day read by the cats, played from the app (functions/radio.js).
+// Claude's morning job writes the show through `radioWriter` (with the writer key); when
+// it hasn't by 6:40, `radioMorning` makes the free quick version from the line library.
+// The facts are the morning email's, for the whole household.
+async function radioGather() {
+  process.env.TZ = HOUSE_TZ;
+  const uids = await activeMembers(), shared = await sharedNewsletterData(uids);
+  const now = new Date(), from = new Date(now); from.setHours(0, 0, 0, 0); const to = new Date(+from + 15 * 86400000);
+  const icloud = [], seen = new Set();
+  for (const uid of uids) for (const event of (await icloudEvents(uid, from, to)).events) {
+    const key = `${event.uid || event.title}|${event.start}`;
+    if (!seen.has(key)) { seen.add(key); icloud.push(event); }
+  }
+  const bdays = uids[0] ? await withinTime(birthdaysFor(uids[0]).catch(() => null), 15000) : { value:null };
+  const digest = buildDigest({ now, household:shared.household, icloud, items:shared.items, forecast:shared.forecast, snapshot:shared.snapshot, predictions:shared.predictions, recent:shared.recent, briefing:shared.briefing, birthdays:bdays.value?.birthdays || [], prefs:{}, skipped:shared.skipped, bathDays:shared.bathDays, trash:shared.trash, health:shared.health });
+  return radioFacts(digest, { household:shared.household, icloud });
+}
+const radioService = createRadio({ db, gather:radioGather, speak:createVoice() });
+export const radio = endpoint((_uid, input) => { process.env.TZ = HOUSE_TZ; return radioService.handle(_uid, input); }, { memory:'1GiB', timeoutSeconds:300 });
+export const radioWriter = onRequest({ region:'us-central1', secrets:[encryptionKey], timeoutSeconds:300, memory:'1GiB', cpu:'gcf_gen1', concurrency:1, minInstances:0, maxInstances:1, cors:false }, async (request, response) => {
+  process.env.TZ = HOUSE_TZ;
+  await radioService.writer(request, response);
+});
+export const radioMorning = onSchedule({ schedule:'40 6 * * *', timeZone:HOUSE_TZ, region:'us-central1', secrets:[encryptionKey], timeoutSeconds:300, memory:'1GiB', cpu:'gcf_gen1', maxInstances:1, retryCount:0 }, async () => {
+  process.env.TZ = HOUSE_TZ;
+  const result = await radioService.morning().catch(error => { warn('Radio morning job failed', { code:error?.code || null }); return null; });
+  if (result) info('Radio morning job', result);
 });
