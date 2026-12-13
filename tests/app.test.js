@@ -92,6 +92,7 @@ async function fixture(options = {}) {
   await module('sky.js',['skyState','skyArt']);
   await module('flight-model.js',[]);
   await module('flight-spot.js',[]);
+  await module('address-search.js',[],'const esc=escapeHTML;');
   await module('thermostat-schedule.js',[]);
   await module('thermostat-view.js',['degrees','clock12','stepFor','MODE_LABEL','doingText','holdText','thermostatSentence','thermostatAlert','thermostatHTML','thermostatSettingsHTML','sampleThermostats'],'const esc=escapeHTML;');
   await module('ask.js',['answerQuestion','isQuestion','daysAsked','SAMPLE_QUESTIONS']);
@@ -1233,31 +1234,76 @@ test('Flights in preview: the Today card, Now & Next, quick add, an event’s de
 test('Flights: leaving from somewhere other than home, for one flight or a saved airport', async t => {
   const {dom,w,doc,errors}=await fixture(); t.after(() => dom.window.close());
   const panel=doc.getElementById('flightsPanel'), card=() => panel.querySelector('[data-flight^="aa1234-"]'), form=() => card().querySelector('[data-flight-from-form]');
-  assert.match(card().querySelector('.flight-leave').textContent,/25 min drive \+ 90 min at the airport/);
+  assert.match(card().querySelector('.flight-leave').textContent,/\d+ min drive with today’s traffic \+ 90 min at the airport/,'the preview’s home has an address: the drive uses traffic');
   assert.equal(form().hidden,true,'the form waits until asked');
   card().querySelector('[data-flight-from-edit]').click();
-  assert.equal(form().hidden,false); assert.equal(doc.activeElement,form().querySelector('[data-from-drive]'));
+  const query=() => form().querySelector('[data-address-query]');
+  assert.equal(form().hidden,false); assert.equal(doc.activeElement,query()); assert.equal(query().value,'Monument Avenue, Richmond, VA, USA');
   assert.equal(form().querySelector('[data-from-remember]'),null,'nothing to remember for the home airport');
-  form().querySelector('[data-from-name]').value='work'; form().querySelector('[data-from-drive]').value='10'; form().querySelector('[data-from-airport]').value='60';
+  // Typed, not picked: just a name and minutes.
+  query().value='work'; query().dispatchEvent(new w.Event('input',{bubbles:true}));
+  assert.equal(form().querySelector('[data-address-id]').value,'','typing lets go of the address');
+  form().querySelector('[data-from-drive]').value=''; form().dispatchEvent(new w.Event('submit',{bubbles:true,cancelable:true}));
+  assert.match(doc.getElementById('notice').textContent,/Pick the address from the list, or type how long the drive is/);
+  form().querySelector('[data-from-drive]').value='10'; form().querySelector('[data-from-airport]').value='60';
   form().dispatchEvent(new w.Event('submit',{bubbles:true,cancelable:true}));
   assert.match(card().querySelector('.flight-leave').textContent,/10 min drive from work \+ 60 min at the airport/);
   assert.equal(form().hidden,true,'closes after saving');
   assert.match(doc.querySelector('.nn-flight, .nn-flight-warn').textContent,/leave by/,'Now & Next uses it too');
   card().querySelector('[data-flight-from-edit]').click();
   const back=card().querySelector('[data-flight-from-reset]'); assert.equal(back.textContent,'Back to home'); back.click();
-  assert.match(card().querySelector('.flight-leave').textContent,/25 min drive \+ 90 min at the airport/);
+  assert.match(card().querySelector('.flight-leave').textContent,/min drive with today’s traffic \+ 90 min at the airport/);
   // Not listed by FlightAware yet: you can still say where you're starting from.
   assert.match(panel.textContent,/Leaving from the hotel/);
   // Settings → Flights → Other airports you fly from.
   const settings=doc.getElementById('flightSettingsPanel'), add=() => settings.querySelector('[data-flight-place-form]');
-  assert.match(settings.querySelector('.flight-place-list').textContent,/DCA from Mom & Dad’s 35 min drive \+ 120 min at the airport/);
+  assert.match(settings.querySelector('.flight-place-list').textContent,/DCA from Mom & Dad’s North Kenmore Street, Arlington, VA, USA · drive with traffic \(else 35 min\) \+ 120 min at the airport/);
   const fill=(airport,drive) => { add().querySelector('[data-place="airport"]').value=airport; add().querySelector('[data-place="driveMinutes"]').value=drive; add().dispatchEvent(new w.Event('submit',{bubbles:true,cancelable:true})); };
   fill('ric','5'); assert.match(doc.getElementById('notice').textContent,/RIC is your home airport/);
-  fill('jax',''); assert.match(doc.getElementById('notice').textContent,/How long is the drive/);
+  fill('jax',''); assert.match(doc.getElementById('notice').textContent,/Pick the address from the list, or type how long the drive is/);
   fill('jax','30'); assert.deepEqual([...settings.querySelectorAll('[data-flight-place-remove]')].map(b => b.dataset.flightPlaceRemove),['DCA','JAX']);
   assert.match(settings.textContent,/JAX 30 min drive \+ 90 min at the airport/);
   settings.querySelector('[data-flight-place-remove="DCA"]').click();
   assert.deepEqual([...settings.querySelectorAll('[data-flight-place-remove]')].map(b => b.dataset.flightPlaceRemove),['JAX']);
+  assert.deepEqual(errors,[]);
+});
+
+test('Flights: search an address, pick it, and the drive is worked out with traffic (preview)', async t => {
+  const {dom,w,doc,errors}=await fixture(); t.after(() => dom.window.close());
+  const wait=ms => new Promise(r => setTimeout(r, ms)), type=(input,text) => { input.focus(); input.value=text; input.dispatchEvent(new w.Event('input',{bubbles:true})); };
+  const panel=doc.getElementById('flightsPanel'), card=() => panel.querySelector('[data-flight^="aa1234-"]'), form=() => card().querySelector('[data-flight-from-form]');
+  card().querySelector('[data-flight-from-edit]').click();
+  const query=form().querySelector('[data-address-query]'), list=form().querySelector('[data-address-list]');
+  assert.equal(query.getAttribute('role'),'combobox');
+  type(query,'hyatt'); await wait(400);
+  assert.equal(list.hidden,false); assert.equal(query.getAttribute('aria-expanded'),'true');
+  assert.match(list.textContent,/Hyatt Regency Jacksonville Riverfront/); assert.match(list.textContent,/Results from Google Maps/);
+  query.dispatchEvent(new w.KeyboardEvent('keydown',{key:'ArrowDown',bubbles:true}));
+  assert.equal(query.getAttribute('aria-activedescendant'),`${list.id}-0`);
+  query.dispatchEvent(new w.KeyboardEvent('keydown',{key:'Enter',bubbles:true,cancelable:true}));
+  assert.equal(list.hidden,true); assert.equal(form().querySelector('[data-address-id]').value,'demo-hyatt-jax');
+  assert.equal(form().querySelector('[data-from-name]').value,'Hyatt Regency Jacksonville Riverfront','Call it is filled in');
+  assert.equal(form().querySelector('[data-from-drive]').placeholder,'Auto'); assert.equal(form().querySelector('[data-from-drive]').value,'','home’s minutes were for somewhere else');
+  form().dispatchEvent(new w.Event('submit',{bubbles:true,cancelable:true}));
+  assert.match(card().querySelector('.flight-leave').textContent,/Leave by .*\d+ min drive from Hyatt Regency Jacksonville Riverfront with today’s traffic \+ 90 min at the airport/);
+  assert.match(doc.getElementById('notice').textContent,/Saved \(preview\)\. \d+ min drive with today’s traffic\./);
+  assert.match(card().querySelector('.flight-more').textContent,/From Google Maps, checked/);
+  // Saved places come first: an empty box lists them.
+  card().querySelector('[data-flight-from-edit]').click();
+  const again=form().querySelector('[data-address-query]'); type(again,''); await wait(400);
+  const offered=[...form().querySelectorAll('[data-address-option] strong')].map(o => o.textContent);
+  assert.deepEqual(offered.slice(0,3),['Home','Mom & Dad’s','Hyatt Regency Jacksonville Riverfront']);
+  form().querySelector('[data-flight-from-cancel]').click();
+  // Settings → Flights: home's address is saved as soon as it's picked; Clear takes it off.
+  const settings=doc.getElementById('flightSettingsPanel'), home=() => settings.querySelector('.flight-home-address [data-address-query]');
+  assert.equal(home().value,'Monument Avenue, Richmond, VA, USA');
+  assert.match(settings.querySelector('.flight-maps').textContent,/Google Maps: 23 of 500 lookups this month/);
+  settings.querySelector('[data-flight-home-clear]').click();
+  assert.match(doc.getElementById('notice').textContent,/Home address cleared/); assert.equal(home().value,'');
+  type(home(),'carytown'); await wait(400);
+  settings.querySelector('.flight-home-address [data-address-option]').click();
+  assert.match(doc.getElementById('notice').textContent,/Home address saved: drives from home now use traffic/);
+  assert.equal(home().value,'Carytown, West Cary Street, Richmond, VA, USA');
   assert.deepEqual(errors,[]);
 });
 

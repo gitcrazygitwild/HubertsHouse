@@ -2,7 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
 process.env.TZ = 'America/New_York';
-const { createFlights, cleanFlightSettings } = await import('../functions/flights.js');
+const { createFlights, cleanFlightSettings, cleanLeaveFrom } = await import('../functions/flights.js');
+const { createMaps, MapsError, ENABLE_MAPS } = await import('../functions/maps.js');
+const { leaveBy } = await import('../flight-model.js');
 const { encryptCredential, decryptCredential } = await import('../functions/crypto.js');
 
 // A tiny in-memory Firestore: enough for flights.js.
@@ -49,9 +51,16 @@ function fakeFetch({ flight = flightRaw(), inbound = inboundRaw(), status = 200,
   };
   return { fetch, calls, aero:() => calls.filter(c => c.url.includes('aeroapi')) };
 }
-function service({ now = '2026-12-20T15:40:00Z', fetch = fakeFetch(), db = fakeDb() } = {}) {
+// Google Maps stand-in: a drive of `minutes` (or what drive() says), and the asks it got.
+function fakeMaps({ minutes = 60, fail = null } = {}) {
+  const asks = [];
+  return { asks,
+    async suggest(query, session) { asks.push({ kind:'search', query, session }); if (fail) throw fail; return [{ placeId:'ChIJmomdad0001', name:'Mom & Dad’s street', detail:'Arlington, VA, USA', address:'N Kenmore St, Arlington, VA, USA' }]; },
+    async drive(ask) { asks.push({ kind:'drive', ...ask }); if (fail) throw fail; return { minutes:typeof minutes === 'function' ? minutes(ask) : minutes, typical:30, miles:9.4 }; } };
+}
+function service({ now = '2026-12-20T15:40:00Z', fetch = fakeFetch(), db = fakeDb(), maps = fakeMaps() } = {}) {
   const clock = { t:new Date(now) }, sent = [];
-  const flights = createFlights({ db, key:() => KEY, encrypt:encryptCredential, decrypt:decryptCredential, fetch:fetch.fetch, notify:async list => { sent.push(...list); return list.length; }, now:() => new Date(clock.t) });
+  const flights = createFlights({ db, key:() => KEY, encrypt:encryptCredential, decrypt:decryptCredential, fetch:fetch.fetch, notify:async list => { sent.push(...list); return list.length; }, now:() => new Date(clock.t), maps });
   return { flights, db, fetch, sent, clock };
 }
 
@@ -95,7 +104,7 @@ test('the job looks again only when a flight is due, and sends alerts for change
   await flights.handle('m1', { action:'saveKey', key:APIKEY });
   await flights.handle('m1', { action:'add', ident:'AA1234', date:'2026-12-20', departs:'2026-12-20T18:40:00Z' });
   const before = fetch.aero().length;
-  assert.deepEqual(await flights.watch(), { checked:0, failed:0, flights:1, leave:0 }, 'not due yet: no lookups');
+  assert.deepEqual(await flights.watch(), { checked:0, failed:0, flights:1, leave:0, routes:0 }, 'not due yet: no lookups');
   assert.equal(fetch.aero().length, before);
   // 30 minutes later the airline posts a 40-minute delay and a gate change.
   clock.t = new Date('2026-12-20T16:11:00Z');
@@ -177,7 +186,7 @@ test('the leave nudge from the 15-minute job uses where you’re leaving from', 
 });
 
 test('settings and inputs are checked', async () => {
-  assert.deepEqual(cleanFlightSettings({ homeAirport:'ric', driveMinutes:30 }), { homeAirport:'RIC', driveMinutes:30, airportMinutes:90, cap:400, places:[] });
+  assert.deepEqual(cleanFlightSettings({ homeAirport:'ric', driveMinutes:30 }), { homeAirport:'RIC', driveMinutes:30, airportMinutes:90, cap:400, places:[], homePlace:null });
   // Other airports: one per airport (the last wins), never the home airport, minutes checked.
   const places = cleanFlightSettings({ places:[{ airport:'dca', name:' Mom & Dad’s ', driveMinutes:35 }, { airport:'RIC', name:'home?', driveMinutes:5 }, { airport:'DCA', name:'Mom & Dad’s', driveMinutes:40, airportMinutes:120 }] }).places;
   assert.deepEqual(places, [{ airport:'DCA', name:'Mom & Dad’s', driveMinutes:40, airportMinutes:120 }]);
@@ -195,4 +204,94 @@ test('settings and inputs are checked', async () => {
   const { flight } = await flights.handle('m1', { action:'add', ident:'AA1', date:'2026-12-21' });
   assert.equal(flight.problem, null, 'without a key, the flight is saved and waits');
   assert.equal((await flights.handle('m1', { action:'remove', id:'aa1-2026-12-21' })).removed, true);
+});
+
+test('leaving from an address: the search, then the drive with traffic for that day and time', async () => {
+  const dca = { code:'KDCA', code_icao:'KDCA', code_iata:'DCA', code_lid:'DCA', timezone:'America/New_York', city:'Washington', name:'Reagan National' };
+  const maps = fakeMaps({ minutes:60 }), { flights, db, clock } = service({ fetch:fakeFetch({ flight:flightRaw({ origin:dca }) }), maps, now:'2026-12-19T15:00:00Z' });
+  await flights.handle('m1', { action:'saveKey', key:APIKEY });
+  await flights.handle('m1', { action:'add', ident:'AA1234', date:'2026-12-20', departs:'2026-12-20T18:40:00Z' });
+  // The search: nothing under three letters, a session token, then Google's places.
+  assert.deepEqual(await flights.handle('m1', { action:'placeSearch', query:'ke', session:'abcdefgh-1234' }), { suggestions:[] });
+  await assert.rejects(flights.handle('m1', { action:'placeSearch', query:'kenmore', session:'no!' }), /Start the search again/);
+  const found = await flights.handle('m1', { action:'placeSearch', query:'kenmore st', session:'abcdefgh-1234' });
+  assert.equal(found.suggestions[0].placeId, 'ChIJmomdad0001');
+  // Picked for this flight: the drive is worked out at once, leaving at the leave-by time it implies.
+  const spot = { name:'Mom & Dad’s', placeId:'ChIJmomdad0001', address:'N Kenmore St, Arlington, VA, USA', driveMinutes:null, airportMinutes:120 };
+  const saved = await flights.handle('m1', { action:'leaveFrom', id:'aa1234-2026-12-20', leaveFrom:spot });
+  assert.deepEqual(saved.flight.leaveFrom, spot);
+  const drives = maps.asks.filter(a => a.kind === 'drive');
+  assert.equal(drives.length, 2, 'a first guess of 40 min was 20 off, so it asks again at the better time');
+  assert.deepEqual([drives[0].airport, drives[0].model, new Date(drives[1].departAt).toISOString()], [{ code:'DCA', city:'Washington', name:'Reagan National' }, 'PESSIMISTIC', '2026-12-20T15:40:00.000Z']);
+  assert.deepEqual([saved.flight.route.key, saved.flight.route.minutes, saved.flight.route.busy, saved.flight.route.departAt], ['ChIJmomdad0001>DCA', 60, 'the holidays', '2026-12-20T15:40:00.000Z']);
+  assert.equal(leaveBy(saved.flight.status, saved.status.settings, saved.flight.leaveFrom, saved.flight.route).at, '2026-12-20T15:40:00.000Z');
+  assert.equal(saved.status.maps.calls, 3, 'one search and two drives counted');
+  assert.equal(saved.routeMessage, null);
+  // The job leaves it alone until the last three hours, then checks today's traffic.
+  maps.asks.length = 0;
+  clock.t = new Date('2026-12-20T10:00:00Z'); assert.equal((await flights.watch()).routes, 0);
+  clock.t = new Date('2026-12-20T13:00:00Z'); await flights.watch();
+  assert.equal(maps.asks.filter(a => a.kind === 'drive').length, 1);
+  assert.equal(db.store.get('flights/aa1234-2026-12-20').route.live, true);
+  // Remembered for every flight from DCA, with its address.
+  const remembered = await flights.handle('m1', { action:'leaveFrom', id:'aa1234-2026-12-20', leaveFrom:spot, remember:true });
+  assert.equal(remembered.flight.leaveFrom, null);
+  assert.deepEqual(remembered.status.settings.places, [{ airport:'DCA', ...spot }]);
+  assert.equal(remembered.flight.route.key, 'ChIJmomdad0001>DCA', 'the saved place gets the same drive');
+});
+
+test('when Google Maps is off, the address is still saved and the reason is kept', async () => {
+  const maps = fakeMaps({ fail:new MapsError('failed-precondition', ENABLE_MAPS) }), { flights } = service({ maps, now:'2026-12-20T09:00:00Z' });
+  await flights.handle('m1', { action:'saveKey', key:APIKEY });
+  await flights.handle('m1', { action:'add', ident:'AA1234', date:'2026-12-20', departs:'2026-12-20T18:40:00Z' });
+  await assert.rejects(flights.handle('m1', { action:'placeSearch', query:'monument ave', session:'abcdefgh-1234' }), /gcloud services enable places.googleapis.com routes.googleapis.com/);
+  const saved = await flights.handle('m1', { action:'leaveFrom', id:'aa1234-2026-12-20', leaveFrom:{ name:'the hotel', placeId:'ChIJhotel00001', address:'Downtown', driveMinutes:20 } });
+  assert.deepEqual([saved.flight.leaveFrom.placeId, saved.flight.routeProblem, saved.flight.route], ['ChIJhotel00001', 'maps-off', null]);
+  assert.match(saved.routeMessage, /gcloud services enable/);
+  assert.equal(saved.status.maps.problem, 'maps-off');
+  assert.equal(leaveBy(saved.flight.status, saved.status.settings, saved.flight.leaveFrom, saved.flight.route).drive, 20, 'the typed minutes meanwhile');
+});
+
+test('a home address gives flights from home their drive with traffic', async () => {
+  const maps = fakeMaps({ minutes:28 }), { flights } = service({ maps, now:'2026-12-20T09:00:00Z' });
+  await flights.handle('m1', { action:'saveKey', key:APIKEY });
+  await flights.handle('m1', { action:'add', ident:'AA1234', date:'2026-12-20', departs:'2026-12-20T18:40:00Z' });
+  await assert.rejects(flights.handle('m1', { action:'settings', settings:{ homePlace:{ address:'typed only' } } }), /Pick the address/);
+  const status = await flights.handle('m1', { action:'settings', settings:{ homePlace:{ placeId:'ChIJhome000001', address:'Monument Ave, Richmond, VA' } } });
+  assert.deepEqual(status.settings.homePlace, { name:'', placeId:'ChIJhome000001', address:'Monument Ave, Richmond, VA' });
+  assert.equal(maps.asks.filter(a => a.kind === 'drive')[0].airport.code, 'RIC');
+  const flight = (await flights.handle('m1', { action:'refresh', id:'aa1234-2026-12-20' })).flight;
+  assert.equal(flight.route.key, 'ChIJhome000001>RIC'); assert.equal(leaveBy(flight.status, status.settings, null, flight.route).drive, 28);
+  assert.equal((await flights.handle('m1', { action:'settings', settings:{ homePlace:null } })).settings.homePlace, null);
+});
+
+test('addresses are checked', () => {
+  assert.throws(() => cleanLeaveFrom({ name:'x', placeId:'bad id!', address:'a' }), /Pick the address/);
+  assert.deepEqual(cleanLeaveFrom({ name:'x', placeId:'ChIJhotel00001', address:'Downtown' }), { name:'x', driveMinutes:null, airportMinutes:null, placeId:'ChIJhotel00001', address:'Downtown' });
+  assert.throws(() => cleanLeaveFrom({ name:'x' }), /0 to 480/, 'no address: the minutes are needed');
+  assert.deepEqual(cleanFlightSettings({ places:[{ airport:'jax', placeId:'ChIJbeach00001', address:'Jax Beach' }] }).places, [{ airport:'JAX', name:'', driveMinutes:null, airportMinutes:null, placeId:'ChIJbeach00001', address:'Jax Beach' }]);
+});
+
+test('Google Maps requests: the search, the drive with traffic, and plain reasons when it says no', async () => {
+  const sent = [], answers = [];
+  const fetch = async (url, options) => { sent.push({ url, headers:options.headers, body:JSON.parse(options.body) }); const [status, body] = answers.shift(); return { ok:status < 400, status, json:async () => body }; };
+  const maps = createMaps({ fetch, token:async () => 'tok', project:'huberts-house' });
+  answers.push([200, { suggestions:[{ placePrediction:{ placeId:'ChIJabc1234567', text:{ text:'Union Station, Washington, DC, USA' }, structuredFormat:{ mainText:{ text:'Union Station' }, secondaryText:{ text:'Washington, DC, USA' } } } }, { queryPrediction:{ text:{ text:'union' } } }] }]);
+  assert.deepEqual(await maps.suggest('union st', 'sess-12345678'), [{ placeId:'ChIJabc1234567', name:'Union Station', detail:'Washington, DC, USA', address:'Union Station, Washington, DC, USA' }]);
+  assert.deepEqual([sent[0].url, sent[0].headers.authorization, sent[0].body.input, sent[0].body.sessionToken], ['https://places.googleapis.com/v1/places:autocomplete', 'Bearer tok', 'union st', 'sess-12345678']);
+  answers.push([200, { routes:[{ duration:'2875s', staticDuration:'1990s', distanceMeters:15100 }] }]);
+  assert.deepEqual(await maps.drive({ placeId:'ChIJabc1234567', airport:{ code:'DCA', city:'Washington' }, departAt:Date.parse('2026-12-20T15:40:00Z'), model:'PESSIMISTIC' }), { minutes:48, typical:34, miles:9.4 });
+  const ask = sent[1];
+  assert.equal(ask.url, 'https://routes.googleapis.com/directions/v2:computeRoutes');
+  assert.equal(ask.headers['x-goog-fieldmask'], 'routes.duration,routes.staticDuration,routes.distanceMeters');
+  assert.deepEqual([ask.body.origin, ask.body.destination, ask.body.travelMode, ask.body.routingPreference, ask.body.trafficModel, ask.body.departureTime],
+    [{ placeId:'ChIJabc1234567' }, { address:'DCA Airport, Washington' }, 'DRIVE', 'TRAFFIC_AWARE_OPTIMAL', 'PESSIMISTIC', '2026-12-20T15:40:00.000Z']);
+  // Switched off → how to switch it on; a project that must be named → asked again with it.
+  answers.push([403, { error:{ status:'PERMISSION_DENIED', message:'Routes API has not been used in project 123 before or it is disabled.' } }]);
+  await assert.rejects(maps.drive({ placeId:'ChIJabc1234567', airport:{ code:'DCA' }, departAt:Date.now() + 3600000 }), e => e.code === 'failed-precondition' && /gcloud services enable/.test(e.message));
+  answers.push([403, { error:{ status:'PERMISSION_DENIED', message:'Your application is authenticating by using local Application Default Credentials. This API requires a quota project.' } }], [200, { suggestions:[] }]);
+  assert.deepEqual(await maps.suggest('abc', 'sess-12345678'), []);
+  assert.equal(sent.at(-1).headers['x-goog-user-project'], 'huberts-house');
+  answers.push([200, { }]);
+  await assert.rejects(maps.drive({ placeId:'ChIJabc1234567', airport:{ code:'DCA' }, departAt:Date.now() + 3600000 }), e => e.code === 'not-found');
 });

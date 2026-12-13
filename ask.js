@@ -112,8 +112,8 @@ export function answerQuestion(text, { now = new Date(), events = [], baby = nul
     if (!tracked.length) return { answer:'No flights are tracked. Type “track AA 1234 Fri” here, or tap Track on a flight in your calendar.', view:'today' };
     const r = tracked[0], f = r.status, label = flightLabel(r.ident);
     if (!f) return { answer:`${label} on ${dateLabel(`${r.date}T12:00:00`)}: FlightAware doesn’t list it yet. Tracking starts about two days before.`, view:'today' };
-    const to = f.destination?.city || f.destination?.code || '', leave = leaveBy(f, flights.settings, r.leaveFrom), phase = flightPhase(f), tz = f.origin?.tz;
-    const leaveLine = leave && phase === 'scheduled' && Date.parse(leave.at) > +now - 3600000 ? ` Leave by ${new Date(leave.at).toLocaleTimeString('en-US', { hour:'numeric', minute:'2-digit', timeZone:tz || undefined })}${leave.from ? ` from ${leave.from}` : ''}${f.gate?.origin ? `, gate ${f.gate.origin}` : ''}.` : f.gate?.origin && phase === 'scheduled' ? ` Gate ${f.gate.origin}.` : '';
+    const to = f.destination?.city || f.destination?.code || '', leave = leaveBy(f, flights.settings, r.leaveFrom, r.route), phase = flightPhase(f), tz = f.origin?.tz;
+    const leaveLine = leave && phase === 'scheduled' && Date.parse(leave.at) > +now - 3600000 ? ` Leave by ${new Date(leave.at).toLocaleTimeString('en-US', { hour:'numeric', minute:'2-digit', timeZone:tz || undefined })}${leave.from ? ` from ${leave.from}` : ''}${leave.traffic ? ` (${leave.drive} minutes with traffic)` : ''}${f.gate?.origin ? `, gate ${f.gate.origin}` : ''}.` : f.gate?.origin && phase === 'scheduled' ? ` Gate ${f.gate.origin}.` : '';
     const callLine = r.call && ['some', 'high'].includes(r.call.risk) ? ` Our call: ${RISK_LABEL[r.call.risk].toLowerCase()}${r.call.reasons?.[0] ? `: ${r.call.reasons[0].text}` : '.'}` : r.call?.risk === 'low' ? ' Our call: low delay risk.' : '';
     return { answer:`${label} to ${to}: ${flightHeadline(f)}.${leaveLine}${callLine}${tracked.length > 1 ? ` (${tracked.length - 1} more tracked.)` : ''}`, view:'today' };
   }

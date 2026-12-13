@@ -28,6 +28,17 @@
 @media (max-width:650px) { .flight-from .flight-fields { grid-template-columns:minmax(0, 1fr) minmax(0, 1fr); } .flight-from .flight-fields .field:first-child { grid-column:1 / -1; } }
 .flight-from-remember { display:flex; align-items:center; gap:8px; font-size:13px; margin:2px 0 0; }
 .flight-from .flight-actions { margin-bottom:6px; }
+/* The address search (address-search.js); its list looks like the event editor's Where box. */
+.address-box { margin-bottom:4px; }
+.address-box .field input { width:100%; }
+.flight-from-hint { margin:2px 0 6px; }
+.flight-place-form .address-box { grid-column:1 / -1; }
+.flight-home-address { display:flex; align-items:flex-end; gap:10px; margin-bottom:6px; }
+.flight-home-address .address-box { flex:1; min-width:0; }
+.flight-home-address .text-link { padding-bottom:10px; flex:none; }
+.place-attrib { margin:4px 8px 2px; font-size:11px; color:var(--muted); text-align:right; }
+.place-attrib.is-problem { text-align:left; color:var(--text); line-height:1.4; }
+.flight-maps code { font-size:11px; word-break:break-all; }
 /* Settings → Flights → Other airports you fly from. */
 .flight-places { margin-top:18px; padding-top:14px; border-top:1px solid var(--border); }
 .flight-places h3 { margin:0 0 4px; font-size:15px; }

@@ -314,28 +314,79 @@ export function flightHeadline(f) {
 // on this flight ("Leaving from" on its card: own), home for the home airport, then a place
 // saved for that airport in Settings → Flights (like Mom & Dad’s for DCA). Null when we don't
 // know (another airport with nothing saved).
-export const FLIGHT_SETTINGS = { homeAirport:'RIC', driveMinutes:25, airportMinutes:90, cap:400, places:[] };
+//
+// A place can be a real address (a Google place: placeId + address, found by the search in
+// the form). Then the drive comes from Google Maps with traffic for that day and time (the
+// flight's `route`, worked out by the server) and the minutes typed are only the fallback.
+export const FLIGHT_SETTINGS = { homeAirport:'RIC', driveMinutes:25, airportMinutes:90, cap:400, places:[], homePlace:null };
 export const MAX_PLACES = 12;
+export const MAPS_CAP = 500; // Google Maps lookups (searches + drives) a month; well inside Google's free use
 const wholeMinutes = v => Number.isInteger(v) && v >= 0;
-export function departurePlace(origin, settings = FLIGHT_SETTINGS, own = null) {
+export const routeKey = (placeId, airport) => placeId && airport ? `${placeId}>${airport}` : null;
+const spot = p => ({ placeId:typeof p?.placeId === 'string' && p.placeId ? p.placeId : null, address:typeof p?.address === 'string' && p.address ? p.address : null });
+export function departurePlace(origin, settings = FLIGHT_SETTINGS, own = null, route = null) {
   const s = { ...FLIGHT_SETTINGS, ...(settings || {}) };
   const place = origin && origin !== s.homeAirport ? (s.places || []).find(p => p?.airport === origin) : null;
-  const usual = origin && origin === s.homeAirport ? { name:'', drive:s.driveMinutes, airport:s.airportMinutes, source:'home' }
-    : place ? { name:place.name || '', drive:place.driveMinutes, airport:place.airportMinutes ?? s.airportMinutes, source:'place' } : null;
-  if (own && wholeMinutes(own.driveMinutes)) return { name:own.name || '', drive:own.driveMinutes, airport:wholeMinutes(own.airportMinutes) ? own.airportMinutes : usual?.airport ?? s.airportMinutes, source:'flight' };
-  return usual;
+  const usual = origin && origin === s.homeAirport ? { name:'', drive:s.driveMinutes, airport:s.airportMinutes, source:'home', ...spot(s.homePlace) }
+    : place ? { name:place.name || '', drive:wholeMinutes(place.driveMinutes) ? place.driveMinutes : null, airport:place.airportMinutes ?? s.airportMinutes, source:'place', ...spot(place) } : null;
+  const mine = own && (wholeMinutes(own.driveMinutes) || spot(own).placeId) ? { name:own.name || '', drive:wholeMinutes(own.driveMinutes) ? own.driveMinutes : null,
+    airport:wholeMinutes(own.airportMinutes) ? own.airportMinutes : usual?.airport ?? s.airportMinutes, source:'flight', ...spot(own) } : null;
+  const pick = mine || usual; if (!pick) return null;
+  const key = routeKey(pick.placeId, origin);
+  return key && route?.key === key && wholeMinutes(route.minutes) ? { ...pick, drive:route.minutes, traffic:route } : { ...pick, traffic:null };
 }
 // When to leave: the scheduled time (or, once the airline says it's 30+ minutes late, 15
-// minutes before its new time) minus the time at the airport and the drive.
-export function leaveBy(f, settings = FLIGHT_SETTINGS, own = null) {
+// minutes before its new time) minus the time at the airport and the drive. `route` is the
+// flight's drive with traffic, when it has one. Null when the drive isn't known yet.
+const leaveBase = f => { const sched = scheduledOut(f), delay = airlineDelay(f); return sched ? { base:delay >= 30 ? add(sched, delay - 15) : sched, adjusted:delay >= 30 } : null; };
+export function leaveBy(f, settings = FLIGHT_SETTINGS, own = null, route = null) {
   if (!f || f.cancelled || f.out?.actual) return null;
-  const from = departurePlace(f.origin?.code, settings, own); if (!from) return null;
-  const sched = scheduledOut(f); if (!sched) return null;
-  const delay = airlineDelay(f), base = delay >= 30 ? add(sched, delay - 15) : sched;
-  return { at:add(base, -(from.airport + from.drive)), base, drive:from.drive, airport:from.airport, adjusted:delay >= 30, from:from.name || null, source:from.source };
+  const from = departurePlace(f.origin?.code, settings, own, route); if (!from || !wholeMinutes(from.drive)) return null;
+  const when = leaveBase(f); if (!when) return null;
+  return { at:add(when.base, -(from.airport + from.drive)), base:when.base, drive:from.drive, airport:from.airport, adjusted:when.adjusted, from:from.name || null, source:from.source,
+    traffic:from.traffic ? { at:from.traffic.departAt, busy:from.traffic.busy || null, live:!!from.traffic.live, typical:from.traffic.typical ?? null } : null };
 }
-// "35 min drive from Mom & Dad’s + 120 min at the airport"
-export const leaveText = leave => `${leave.drive} min drive${leave.from ? ` from ${leave.from}` : ''} + ${leave.airport} min at the airport`;
+// "35 min drive from Mom & Dad’s with Fri 3:10 PM traffic + 120 min at the airport"
+export const trafficText = (traffic, tz) => !traffic ? '' : `with ${traffic.live ? 'today’s' : `${new Date(traffic.at).toLocaleDateString('en-US', { weekday:'short', timeZone:tz || undefined })} ${flightClock(traffic.at, tz)}`} traffic${traffic.busy ? ` (cautious for ${traffic.busy})` : ''}`;
+export const leaveText = (leave, tz) => `${leave.drive} min drive${leave.from ? ` from ${leave.from}` : ''}${leave.traffic ? ` ${trafficText(leave.traffic, tz)}` : ''} + ${leave.airport} min at the airport`;
+
+// The busiest travel stretches of the year, when the roads to the airport are worse than a
+// usual week (Google's traffic model is asked for its cautious estimate then).
+const nthWeekday = (y, month, weekday, n) => { const first = new Date(Date.UTC(y, month - 1, 1)).getUTCDay(); return 1 + ((weekday - first + 7) % 7) + (n - 1) * 7; };
+const lastWeekday = (y, month, weekday) => { const days = new Date(Date.UTC(y, month, 0)).getUTCDate(), last = new Date(Date.UTC(y, month - 1, days)).getUTCDay(); return days - ((last - weekday + 7) % 7); };
+export function busyTravel(stamp, tz) {
+  if (!Number.isFinite(+new Date(stamp))) return null;
+  const parts = Object.fromEntries(new Intl.DateTimeFormat('en-US', { year:'numeric', month:'numeric', day:'numeric', timeZone:tz || undefined }).formatToParts(new Date(stamp)).map(p => [p.type, Number(p.value)]));
+  const { year:y, month:m, day:d } = parts, day = Date.UTC(y, m - 1, d), on = (month, date) => Date.UTC(y, month - 1, date), DAY = 24 * HOUR;
+  const within = (from, to) => day >= from && day <= to;
+  const thanks = on(11, nthWeekday(y, 11, 4, 4)), memorial = on(5, lastWeekday(y, 5, 1)), labor = on(9, nthWeekday(y, 9, 1, 1));
+  if (within(thanks - 2 * DAY, thanks + 4 * DAY)) return 'Thanksgiving week';
+  if ((m === 12 && d >= 19) || (m === 1 && d <= 3)) return 'the holidays';
+  if (within(memorial - 3 * DAY, memorial)) return 'Memorial Day weekend';
+  if (within(labor - 3 * DAY, labor)) return 'Labor Day weekend';
+  if (m === 7 && d >= 1 && d <= 6) return 'the Fourth of July';
+  return null;
+}
+// Whether to ask Google Maps for this flight's drive now, and what to ask: the place's
+// address to the airport, leaving at our leave-by time. Asked again when the leave-by moves
+// half an hour, and every 45 minutes in the last three hours (today's traffic). Null when
+// there's nothing to ask (no address, no departure yet, time to go already).
+export function routePlan(record, settings = FLIGHT_SETTINGS, now = new Date(), { force = false } = {}) {
+  const f = record?.status; if (!f || f.cancelled || f.out?.actual) return null;
+  const origin = f.origin?.code, place = departurePlace(origin, settings, record.leaveFrom);
+  if (!place?.placeId) return null;
+  const when = leaveBase(f); if (!when) return null;
+  const key = routeKey(place.placeId, origin), had = record.route?.key === key ? record.route : null, t = +now;
+  if (!force && record.routeProblemAt && t - Date.parse(record.routeProblemAt) < 2 * HOUR) return null;
+  const base = Date.parse(when.base), leaveAt = base - (place.airport + (had?.minutes ?? place.drive ?? 40)) * MIN;
+  if (leaveAt <= t + 5 * MIN) return null;
+  const live = leaveAt - t <= 3 * HOUR;
+  const due = force || !had || Math.abs(Date.parse(had.departAt) - leaveAt) > 30 * MIN || (live && (!had.live || t - Date.parse(had.checkedAt) > 45 * MIN));
+  if (!due || (had && !force && (had.count || 0) >= 12)) return null;
+  const busy = busyTravel(leaveAt, f.origin?.tz);
+  return { key, placeId:place.placeId, airport:{ code:origin, city:f.origin?.city || '', name:f.origin?.name || '' }, departAt:leaveAt, base, airportMinutes:place.airport,
+    live, model:busy ? 'PESSIMISTIC' : 'BEST_GUESS', busy, count:(had?.count || 0) + 1 };
+}
 
 // ---------- When to look again ----------
 // Each look is one or two AeroAPI lookups, so the schedule tightens only near departure.
@@ -389,11 +440,11 @@ export function flightAlerts(prev, next, { id, call = null, prevCall = null, not
 }
 // The "leave for the airport" nudge, 15–30 minutes before the leave-by time (the job runs every 15).
 export function leaveAlert(record, settings, now = new Date()) {
-  const f = record.status, leave = leaveBy(f, settings, record.leaveFrom); if (!leave) return null;
+  const f = record.status, leave = leaveBy(f, settings, record.leaveFrom, record.route); if (!leave) return null;
   const lead = (Date.parse(leave.at) - +now) / MIN; if (!(lead > 15 && lead <= 30)) return null;
   const tz = f.origin?.tz, delay = airlineDelay(f);
   return { kind:'flight', key:`flight:${record.id}:leave`, title:`Leave for the airport by ${flightClock(leave.at, tz)} 🚗`,
-    body:`${flightLabel(f.ident)} to ${f.destination?.city || f.destination?.code} leaves ${f.origin.code} at ${flightClock(expectedOut(f), tz)}${delay >= 5 ? ` (${late(delay)} late)` : ', on time'}${f.gate?.origin ? ` · gate ${f.gate.origin}` : ''}. ${leaveText(leave)}.`, url:'./#today' };
+    body:`${flightLabel(f.ident)} to ${f.destination?.city || f.destination?.code} leaves ${f.origin.code} at ${flightClock(expectedOut(f), tz)}${delay >= 5 ? ` (${late(delay)} late)` : ', on time'}${f.gate?.origin ? ` · gate ${f.gate.origin}` : ''}. ${leaveText(leave, tz)}.`, url:'./#today' };
 }
 
 // ---------- Keeping score ----------
