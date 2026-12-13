@@ -93,3 +93,36 @@
   .recent-list .agenda-row:not(:last-child) { border-bottom:1px solid var(--border2); }
   .recent-list .agenda-row:nth-last-child(2):nth-child(odd) { border-bottom:0; }
 }
+
+/* Hubert’s House Radio: Today's player card (radio.js). */
+.radio-card { padding:14px 18px; }
+.radio-row { display:flex; align-items:center; gap:14px; }
+.radio-play { flex:none; width:52px; height:52px; border-radius:50%; border:0; background:var(--accent); color:#fff; font-size:20px; line-height:1; cursor:pointer; box-shadow:0 6px 16px color-mix(in srgb, var(--accent) 30%, transparent); }
+.radio-play:disabled { opacity:.6; cursor:progress; }
+.radio-play:focus-visible { outline:3px solid color-mix(in srgb, var(--accent) 45%, transparent); outline-offset:2px; }
+.radio-text { min-width:0; }
+.radio-text h2 { margin:2px 0 0; font-size:18px; }
+.radio-meta { margin:2px 0 0; font-size:13px; color:var(--muted); }
+.radio-card.is-playing .radio-play { animation:radio-pulse 2.4s ease-in-out infinite; }
+@keyframes radio-pulse { 50% { box-shadow:0 0 0 8px color-mix(in srgb, var(--accent) 14%, transparent); } }
+@media (prefers-reduced-motion:reduce) { .radio-card.is-playing .radio-play { animation:none; } }
+.radio-panel { margin-top:12px; }
+.radio-progress { display:flex; align-items:center; gap:10px; }
+.radio-progress input { flex:1; min-width:0; accent-color:var(--accent); }
+.radio-time { font-size:12px; color:var(--muted); font-variant-numeric:tabular-nums; white-space:nowrap; }
+.radio-controls { display:flex; gap:8px; flex-wrap:wrap; margin-top:8px; }
+.radio-controls .btn { font-size:13px; padding:8px 12px; }
+.radio-note, .radio-busy { margin:0; font-size:13px; color:var(--muted); }
+.radio-dots::before { content:'📻'; margin-right:6px; }
+.radio-transcript { margin-top:10px; }
+.radio-transcript summary { cursor:pointer; font-size:13px; font-weight:600; color:var(--accent); }
+.radio-transcript ol { list-style:none; margin:8px 0 0; padding:0; display:grid; gap:6px; max-height:320px; overflow:auto; }
+.radio-transcript li { font-size:13px; line-height:1.5; padding:4px 8px; border-radius:10px; cursor:pointer; }
+.radio-transcript li.is-now { background:color-mix(in srgb, var(--accent) 10%, var(--card)); }
+.radio-who { font-weight:650; margin-right:4px; }
+.radio-hubert { color:#7a5a2f; } .radio-mia { color:#6b5a8e; } .radio-mack { color:#3f6e5a; }
+:root[data-theme="dark"] .radio-hubert { color:#e0b97c; } :root[data-theme="dark"] .radio-mia { color:#c2b2ec; } :root[data-theme="dark"] .radio-mack { color:#93d2b5; }
+.radio-foot { margin:8px 0 0; font-size:12px; }
+.radio-key code[data-radio-key-text] { display:block; padding:8px 10px; border-radius:10px; background:color-mix(in srgb, var(--accent) 7%, var(--card)); font-size:12px; overflow-wrap:anywhere; user-select:all; }
+:root[data-theme="dark"] .radio-play { color:#16231c; }
+#radioSettingsPanel .field-help { margin-top:10px; }

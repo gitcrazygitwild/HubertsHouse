@@ -127,6 +127,9 @@ async function fixture(options = {}) {
   await module('doctor-summary.js');
   await module('doctor-view.js',[],'const esc=escapeHTML;');
   await module('trip-pack.js');
+  await module('radio-script.js');
+  await module('radio-view.js');
+  await module('radio.js');
   await module('features.js',['startParts','featureParts','startFeatures','showStartupProblems','startupProblemText']);
   if (options.breakPart) { const real = w[options.breakPart]; w[options.breakPart] = () => { const e = new Error('broken on purpose'); e.code = 'invalid-argument'; throw e; }; w.__realPart = real; }
   await module('event-window.js',['connectEventWindow','initDateEditor','wireEventWindow','openEventModal','openTaskModal','persistMovedEvent','updateEventOverlap','defaultCalendar','drawDetailsWhere']);
@@ -1358,5 +1361,35 @@ test('the sleep sound: a Hush button on Today and a settings card with every spe
   assert.match(w.nowPlayingText({ playing:false }, { at:now - 3600000, why:'awake' }, now), /^Off right now\. Huckleberry shows no sleep timer running\. Last heard from Huckleberry at /);
   assert.equal(w.nowPlayingText({ playing:false, lastError:'Sonos didn’t answer (503). Are the speakers online?' }, { at:now - 60000, active:true, why:'failed' }, now), 'Last try didn’t work: Sonos didn’t answer (503). Are the speakers online? It tries again every couple of minutes while she sleeps.');
   assert.match(w.sleepSoundHTML({ speakers:null, problem:'Connect Sonos in Settings first.' }), /Connect Sonos first/);
+  assert.deepEqual(errors,[]);
+});
+
+test('Hubert’s House Radio: Today’s player right after the calendar, read aloud in the preview, its Settings card and ⌘K', async t => {
+  const {dom,w,doc,errors}=await fixture(); t.after(() => dom.window.close()); await settle();
+  const card=doc.getElementById('radioCard'), calendar=doc.querySelector('#view-today .home-calendar');
+  assert.ok(calendar.compareDocumentPosition(card) & w.Node.DOCUMENT_POSITION_FOLLOWING,'the calendar stays first');
+  assert.match(doc.getElementById('radioMeta').textContent,/isn’t made yet/);
+  assert.equal(doc.getElementById('radioPanel').hidden,true);
+  // The phone's voice reads the sample show, each cat at its own pitch.
+  const spoken=[];
+  w.SpeechSynthesisUtterance=function(text){ this.text=text; };
+  w.speechSynthesis={ speak:u=>spoken.push(u), cancel(){ spoken.length=0; }, pause(){}, resume(){}, paused:false };
+  doc.getElementById('radioPlay').click(); await settle();
+  assert.match(doc.getElementById('radioMeta').textContent,/A sample show \(preview\)/);
+  assert.equal(doc.getElementById('radioPanel').hidden,false);
+  assert.match(spoken[0].text,/Hubert’s House/); assert.equal(spoken[0].pitch,0.8);
+  assert.ok(spoken.some(u=>u.pitch===1.45),'Mack has his own voice');
+  const lines=[...doc.querySelectorAll('#radioPanel [data-radio-line]')];
+  assert.equal(lines.length,spoken.length); assert.match(doc.getElementById('radioPanel').textContent,/Keep the screen on/);
+  spoken[3].onstart(); assert.ok(doc.querySelector('[data-radio-line="3"]').classList.contains('is-now'),'follows along');
+  doc.querySelector('[data-radio-toggle]').click(); assert.match(doc.querySelector('[data-radio-toggle]').textContent,/Play/);
+  // Settings: preview can't make a key.
+  assert.match(doc.getElementById('radioSettingsPanel').textContent,/No writer key yet/);
+  assert.equal(doc.querySelector('[data-radio-make-key]').disabled,true);
+  assert.match(doc.getElementById('radioSettingsPanel').textContent,/41,200 of 900,000 free characters/);
+  // ⌘K finds it.
+  doc.dispatchEvent(new w.KeyboardEvent('keydown',{key:'k',ctrlKey:true,bubbles:true}));
+  const input=doc.getElementById('paletteInput'); input.value='radio'; input.dispatchEvent(new w.Event('input'));
+  assert.match(doc.querySelector('#paletteList [aria-selected="true"]').textContent,/Play Hubert’s House Radio/);
   assert.deepEqual(errors,[]);
 });

@@ -103,5 +103,12 @@ await expect('the FlightAware key is closed', 403, await req('GET', 'privateFlig
 await expect('members cannot write the FlightAware key', 403, await req('PATCH', 'privateFlightSettings/home', fields({ cap:5000 }), token('m1')));
 await expect('the thermostat sign-in is closed', 403, await req('GET', 'privateThermostat/home', null, token('m1')));
 await expect('members cannot write the thermostat sign-in', 403, await req('PATCH', 'privateThermostat/home', fields({ needsReconnect:false }), token('m1')));
+// Hubert's House Radio: shows, facts, the writer key and the voice count are server-only.
+await expect('radio shows are closed to members', 403, await req('GET', 'privateRadio/2026-12-14', null, token('m1')));
+await expect('members cannot write a radio show', 403, await req('PATCH', 'privateRadio/2026-12-14', fields({ source:'claude' }), token('m1')));
+await expect('the radio writer key is closed', 403, await req('GET', 'privateRadioKey/writer', null, token('m1')));
+await expect('members cannot set the radio writer key', 403, await req('PATCH', 'privateRadioKey/writer', fields({ hash:'x' }), token('m1')));
+await expect('radio facts are closed', 403, await req('GET', 'privateRadioFacts/latest', null, token('m1')));
+await expect('the voice count is closed', 403, await req('PATCH', 'privateRadioUsage/2026-12', fields({ chars:0 }), token('m1')));
 console.log(results.join('\n'));
 process.exit(results.some(r => r.startsWith('FAIL')) ? 1 : 0);
