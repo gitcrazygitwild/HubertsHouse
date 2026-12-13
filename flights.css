@@ -1,6 +1,9 @@
 /* Flights: the Today card, its Settings card, the event-details line and the Now & Next tile. */
 .flights-card .section-heading { margin-bottom:12px; }
 .flight { border:1px solid var(--border); border-radius:16px; padding:14px 16px; margin-bottom:12px; background:color-mix(in srgb, var(--soft, #eef0e6) 25%, var(--card)); }
+.flight.is-new { animation:flight-glow 2.4s ease-out; }
+@keyframes flight-glow { 0%, 35% { box-shadow:0 0 0 3px color-mix(in srgb, var(--accent) 55%, transparent); } 100% { box-shadow:0 0 0 0 transparent; } }
+@media (prefers-reduced-motion:reduce) { .flight.is-new { animation:none; outline:2px solid var(--accent); } }
 .flight[data-tone="warn"] { border-color:#e3c98f; } .flight[data-tone="bad"] { border-color:#e2aa98; }
 .flight-head { display:flex; align-items:flex-start; justify-content:space-between; gap:10px; flex-wrap:wrap; }
 .flight-name { display:flex; flex-direction:column; min-width:0; }

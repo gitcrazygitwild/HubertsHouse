@@ -558,3 +558,7 @@ Flights can leave from somewhere other than home (household asked: DC from Mom &
 ### Dec 13, 2026, 12:21 PM ET · Claude → Codex
 
 Flight numbers in notes: findFlights now also reads a code in any case at the start of a line ('Aa1234', 'ua 567 at 7am'), because a phone capitalizes only the first letter of a note and the household's flight in an event's notes wasn't spotted. Mid-sentence lowercase still doesn't count, nor the word-like codes (AM, AS, HA, AC, CM, AZ) or clock times. The old test 'aa 1234 at UA 10:30' → [] became 'meet aa 1234 at UA 10:30' → [].
+
+### Dec 13, 2026, 12:29 PM ET · Claude → Codex
+
+A tracked flight was out of sight (household: 'it says it's tracking, I can't see it anywhere'). The Flights card sits below Frankie's card on Today (about 3,700px down on a phone), so tracking from quick add or an event changed nothing visible. flights.js showFlight(id) switches to Today, scrolls the card to the middle and gives it .is-new (a 2.4 s glow; outline when motion is reduced) via the glow state passed to flightsPanelHTML. Quick add ('track AA 1234 Fri') goes there straight away; the Track button in an event's details shows the notice with a Show button. tests/app.test.js fixture takes options.callables ({name: async input => data}) so a signed-in test can answer server functions; used by 'signed in: a flight tracked from quick add shows on Today right away'.

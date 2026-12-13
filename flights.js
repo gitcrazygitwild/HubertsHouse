@@ -15,7 +15,7 @@ const $ = id => document.getElementById(id);
 const HOUR = 3600000, DISMISSED = 'hh_flight_dismissed';
 const readList = key => { try { return JSON.parse(localStorage.getItem(key) || '[]'); } catch { return []; } };
 const writeList = (key, list) => { try { localStorage.setItem(key, JSON.stringify(list.slice(-50))); } catch { /* optional */ } };
-let call = null, demo = false, records = [], status = { configured:false, settings:FLIGHT_SETTINGS, usage:null }, getEvents = () => [], busy = new Set(), detailsEvent = null, editing = null;
+let call = null, demo = false, records = [], status = { configured:false, settings:FLIGHT_SETTINGS, usage:null }, getEvents = () => [], busy = new Set(), detailsEvent = null, editing = null, glow = null;
 const message = e => e?.code === 'functions/not-found' ? 'Flights are still deploying. Try again in a few minutes.' : e?.message || 'Flights couldn’t be reached. Try again shortly.';
 const deviceZone = () => Intl.DateTimeFormat().resolvedOptions().timeZone;
 // "1:40 PM", or "1:40 PM CST" when the airport keeps a different clock from this phone.
@@ -112,8 +112,8 @@ export function flightCardHTML(record, { settings = FLIGHT_SETTINGS, now = new D
     </details></article>`;
 }
 // The whole Today card: tracked flights, then flights spotted in the calendar.
-export function flightsPanelHTML({ flights = [], spotted = [], configured = false, settings = FLIGHT_SETTINGS, history = [], now = new Date(), working = new Set(), editing = null } = {}) {
-  const cards = flights.map(r => flightCardHTML(r, { settings, now, busy:working.has(r.id), editing:editing === r.id })).join('');
+export function flightsPanelHTML({ flights = [], spotted = [], configured = false, settings = FLIGHT_SETTINGS, history = [], now = new Date(), working = new Set(), editing = null, glow = null } = {}) {
+  const cards = flights.map(r => { const html = flightCardHTML(r, { settings, now, busy:working.has(r.id), editing:editing === r.id }); return r.id === glow ? html.replace('<article class="flight"', '<article class="flight is-new"') : html; }).join('');
   const spots = spotted.length ? `<div class="flight-spotted"><span class="flight-spotted-label">Spotted in your calendar</span>${spotted.map(s => `<div class="flight-spot"><span>✈️ <strong>${esc(flightLabel(s.ident))}</strong> · ${esc(dateLabel(s.date))}${s.title ? ` <small>${esc(s.title)}</small>` : ''}</span><span class="flight-spot-actions"><button type="button" class="btn btn-primary" data-flight-track="${esc(s.key)}"${working.has(s.key) ? ' disabled' : ''}>Track</button><button type="button" class="btn" data-flight-dismiss="${esc(s.key)}" aria-label="Not a flight to track">✕</button></span></div>`).join('')}${configured ? '' : '<p class="tiny muted">Add a FlightAware key in <button type="button" class="text-link" data-open-setting="flightSettings">Settings → Flights</button> and tracked flights start updating.</p>'}</div>` : '';
   const record = flightRecord(history);
   const score = record.flights ? `<p class="tiny muted flight-record">Our delay calls so far: within 15 minutes on ${record.hits} of ${record.flights} flight${record.flights === 1 ? '' : 's'}.</p>` : '';
@@ -189,7 +189,7 @@ function render() {
   const spotted = spottedFlights(getEvents(), { now, tracked:records, dismissed:readList(DISMISSED) });
   const panel = $('flightsPanel'), card = $('flightsCard');
   // Not while someone is typing in a flight's "Leaving from" form.
-  if (panel && !panel.querySelector('[data-flight-from-form]:not([hidden])')?.contains(document.activeElement)) renderHTML(panel, flightsPanelHTML({ flights:up, spotted, configured:status.configured || demo, settings:status.settings, history:records, now, working:busy, editing }));
+  if (panel && !panel.querySelector('[data-flight-from-form]:not([hidden])')?.contains(document.activeElement)) renderHTML(panel, flightsPanelHTML({ flights:up, spotted, configured:status.configured || demo, settings:status.settings, history:records, now, working:busy, editing, glow:glow && glow.until > Date.now() ? glow.id : null }));
   if (card) card.hidden = !up.length && !spotted.length;
   const settingsPanel = $('flightSettingsPanel');
   if (settingsPanel && !settingsPanel.contains(document.activeElement)) renderHTML(settingsPanel, flightSettingsHTML(status, { demo, tracked:up.length }));
@@ -207,11 +207,20 @@ async function run(key, work, done) {
   catch (error) { showNotice(message(error)); }
   finally { busy.delete(key); render(); }
 }
-async function track(f) {
+// Today, scrolled to one flight, which glows for a moment (its card sits below Frankie's, so
+// a flight tracked from quick add or an event would otherwise land out of sight).
+export function showFlight(id) {
+  const clean = String(id || '').replace(/[^a-z0-9-]/g, '');
+  showView('today'); glow = { id:clean, until:Date.now() + 2500 }; render();
+  requestAnimationFrame(() => document.querySelector(`[data-flight="${clean}"]`)?.scrollIntoView?.({ behavior:'smooth', block:'center' }));
+}
+// Tracks a flight. `go` takes you to it on Today; otherwise the notice offers to.
+async function track(f, { go = false } = {}) {
   const key = `${f.ident}-${f.date}`;
-  if (demo) { records = [...records.filter(r => r.id !== key.toLowerCase()), { id:key.toLowerCase(), ident:f.ident, date:f.date, departs:f.departs || null, label:f.title || '', status:null, calls:[], done:false, problem:null }]; render(); showNotice(`Tracking ✈️ ${flightLabel(f.ident)} (preview)`); return; }
+  const done = id => { if (go) { showFlight(id); showNotice(`Tracking ✈️ ${flightLabel(f.ident)}${demo ? ' (preview)' : ''}`); } else showNotice(`Tracking ✈️ ${flightLabel(f.ident)}${demo ? ' (preview)' : ''}`, { label:'Show', run:() => showFlight(id) }); };
+  if (demo) { records = [...records.filter(r => r.id !== key.toLowerCase()), { id:key.toLowerCase(), ident:f.ident, date:f.date, departs:f.departs || null, label:f.title || '', status:null, calls:[], done:false, problem:null }]; render(); done(key.toLowerCase()); return; }
   await run(key, () => call({ action:'add', ident:f.ident, date:f.date, departs:f.departs || null, label:(f.note || f.title || '').slice(0, 80), source:f.eventId ? { eventId:f.eventId, title:f.title || '' } : null }), result => {
-    if (result?.data?.flight) { records = [...records.filter(r => r.id !== result.data.flight.id), result.data.flight]; showNotice(`Tracking ✈️ ${flightLabel(f.ident)}`); }
+    if (result?.data?.flight) { records = [...records.filter(r => r.id !== result.data.flight.id), result.data.flight]; render(); done(result.data.flight.id); }
   });
 }
 async function loadStatus() {
@@ -315,10 +324,10 @@ export function initFlights(app, { demo:preview = false, store = null, getEvents
   $('detailsFlight')?.addEventListener('click', event => {
     const trackBtn = event.target.closest('[data-flight-track-detail]'), show = event.target.closest('[data-flight-show]');
     if (trackBtn) { const f = eventFlights(detailsEvent).find(x => `${x.ident}-${x.date}` === trackBtn.dataset.flightTrackDetail); if (f) track(f); }
-    if (show) { document.getElementById('detailsClose')?.click(); showView('today'); requestAnimationFrame(() => document.querySelector(`[data-flight="${show.dataset.flightShow.replace(/[^a-z0-9-]/g, '')}"]`)?.scrollIntoView({ behavior:'smooth', block:'center' })); }
+    if (show) { document.getElementById('detailsClose')?.click(); showFlight(show.dataset.flightShow); }
   });
   // "track AA 1234 Fri" in quick add.
-  window.addEventListener('hh:flight-add', event => { if (event.detail) track(event.detail); });
+  window.addEventListener('hh:flight-add', event => { if (event.detail) track(event.detail, { go:true }); });
   window.addEventListener('hh:events', () => render());
   setInterval(() => { if (document.visibilityState === 'visible') render(); }, 60000);
   render(); loadStatus();

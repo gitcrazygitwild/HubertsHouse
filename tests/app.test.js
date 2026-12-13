@@ -19,6 +19,8 @@ async function fixture(options = {}) {
   Object.assign(w,{config:{firebase:{},calendarServiceEnabled:false},initializeApp:() => ({}),getFirestore:() => ({}),collection:() => ({}),getAuth:() => ({}),onAuthStateChanged:(_auth,callback) => callback({uid:'nonmember',email:'outsider@example.com'}),getDoc:async () => ({exists:() => false}),setDoc:async () => {},doc:(...args) => args,signOut:async () => {},serverTimestamp:() => new Date(),getFunctions:() => ({}),httpsCallable:() => {throw new Error('Demo must not call the calendar service');}});
   // Signed in as a household member, against a Firebase stand-in as strict as the real SDK.
   const strict = options.member ? strictFirebase() : null; if (strict) Object.assign(w, strict.api);
+  // A server function that answers (by name), in place of the stand-in's "offline".
+  if (strict && options.callables) { const offline = w.httpsCallable; w.httpsCallable = (functions, name, ...rest) => options.callables[name] ? async input => ({ data:await options.callables[name](input) }) : offline(functions, name, ...rest); }
   // Real FullCalendar is exercised in a DOM. This is not a visual browser test.
   w.eval(await read('node_modules/fullcalendar/index.global.js'));
   // Every export becomes a global for the modules loaded after it (the list in each call is just documentation).
@@ -253,6 +255,26 @@ test('a household member signs in and the real startup path finishes (strict Fir
   assert.equal(doc.getElementById('startupProblems'),null, doc.getElementById('startupProblems')?.textContent);
   const watched = strict.listeners.map(ref => (ref.ref || ref).path.join('/'));
   for (const path of ['events','householdItems','householdMeals']) assert.ok(watched.includes(path), `listens to ${path}`);
+  assert.deepEqual(errors,[]);
+});
+test('signed in: a flight tracked from quick add shows on Today right away', async t => {
+  const added=[]; const flights={ status:{ configured:true, settings:{ homeAirport:'RIC', driveMinutes:25, airportMinutes:90, cap:400, places:[] }, usage:{ calls:0, cap:400 } } };
+  const callables={ flights:async input => {
+    if (input.action==='status') return flights.status;
+    if (input.action==='add') { added.push(input); return { flight:{ id:`${input.ident}-${input.date}`.toLowerCase(), ident:input.ident, date:input.date, departs:input.departs, label:input.label || '', status:null, calls:[], done:false, problem:null, leaveFrom:null } }; }
+    throw new Error(`unexpected ${input.action}`);
+  } };
+  const {dom,doc,errors,w}=await fixture({live:true,member:true,callables}); t.after(() => dom.window.close());
+  await settle(); await settle();
+  const card=doc.getElementById('flightsCard'), panel=doc.getElementById('flightsPanel'), input=doc.getElementById('quickAddInput');
+  assert.equal(card.hidden,true,'nothing to show yet');
+  input.value='track AA 1234 Fri'; input.dispatchEvent(new w.Event('input',{bubbles:true}));
+  doc.getElementById('quickAddForm').dispatchEvent(new w.Event('submit',{bubbles:true,cancelable:true})); await settle(); await settle();
+  assert.equal(added.length,1,'asked the server to track it');
+  assert.equal(card.hidden,false,'the Flights card appears'); assert.match(panel.textContent,/AA 1234/);
+  assert.match(doc.getElementById('notice').textContent,/Tracking ✈️ AA 1234/);
+  assert.ok(panel.querySelector('.flight.is-new[data-flight^="aa1234-"]'),'it takes you to the flight, which glows for a moment');
+  assert.equal(w.location.hash,'#today');
   assert.deepEqual(errors,[]);
 });
 test('one part failing at startup leaves the rest working and says which part', async t => {
@@ -1200,6 +1222,8 @@ test('Flights in preview: the Today card, Now & Next, quick add, an event’s de
   const details=doc.getElementById('detailsFlight'); assert.equal(details.hidden,false); assert.match(details.textContent,/DL 88/);
   details.querySelector('[data-flight-track-detail]').click(); await settle();
   assert.match(details.textContent,/Show on Today/); assert.match(panel.textContent,/DL 88/);
+  const showBtn=doc.querySelector('#notice button'); assert.equal(showBtn?.textContent,'Show','the notice offers to show it');
+  showBtn.click(); await new Promise(r => w.requestAnimationFrame(r)); assert.ok(panel.querySelector('.flight.is-new[data-flight^="dl88-"]'));
   w.dispatchEvent(new w.CustomEvent('hh:details',{detail:null})); assert.equal(details.hidden,true);
   const settings=doc.getElementById('flightSettingsPanel');
   assert.match(settings.textContent,/FlightAware key goes here/); assert.equal(settings.querySelector('[data-flight-setting="homeAirport"]').value,'RIC');
