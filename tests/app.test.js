@@ -1206,6 +1206,37 @@ test('Flights in preview: the Today card, Now & Next, quick add, an event’s de
   assert.deepEqual(errors,[]);
 });
 
+test('Flights: leaving from somewhere other than home, for one flight or a saved airport', async t => {
+  const {dom,w,doc,errors}=await fixture(); t.after(() => dom.window.close());
+  const panel=doc.getElementById('flightsPanel'), card=() => panel.querySelector('[data-flight^="aa1234-"]'), form=() => card().querySelector('[data-flight-from-form]');
+  assert.match(card().querySelector('.flight-leave').textContent,/25 min drive \+ 90 min at the airport/);
+  assert.equal(form().hidden,true,'the form waits until asked');
+  card().querySelector('[data-flight-from-edit]').click();
+  assert.equal(form().hidden,false); assert.equal(doc.activeElement,form().querySelector('[data-from-drive]'));
+  assert.equal(form().querySelector('[data-from-remember]'),null,'nothing to remember for the home airport');
+  form().querySelector('[data-from-name]').value='work'; form().querySelector('[data-from-drive]').value='10'; form().querySelector('[data-from-airport]').value='60';
+  form().dispatchEvent(new w.Event('submit',{bubbles:true,cancelable:true}));
+  assert.match(card().querySelector('.flight-leave').textContent,/10 min drive from work \+ 60 min at the airport/);
+  assert.equal(form().hidden,true,'closes after saving');
+  assert.match(doc.querySelector('.nn-flight, .nn-flight-warn').textContent,/leave by/,'Now & Next uses it too');
+  card().querySelector('[data-flight-from-edit]').click();
+  const back=card().querySelector('[data-flight-from-reset]'); assert.equal(back.textContent,'Back to home'); back.click();
+  assert.match(card().querySelector('.flight-leave').textContent,/25 min drive \+ 90 min at the airport/);
+  // Not listed by FlightAware yet: you can still say where you're starting from.
+  assert.match(panel.textContent,/Leaving from the hotel/);
+  // Settings → Flights → Other airports you fly from.
+  const settings=doc.getElementById('flightSettingsPanel'), add=() => settings.querySelector('[data-flight-place-form]');
+  assert.match(settings.querySelector('.flight-place-list').textContent,/DCA from Mom & Dad’s 35 min drive \+ 120 min at the airport/);
+  const fill=(airport,drive) => { add().querySelector('[data-place="airport"]').value=airport; add().querySelector('[data-place="driveMinutes"]').value=drive; add().dispatchEvent(new w.Event('submit',{bubbles:true,cancelable:true})); };
+  fill('ric','5'); assert.match(doc.getElementById('notice').textContent,/RIC is your home airport/);
+  fill('jax',''); assert.match(doc.getElementById('notice').textContent,/How long is the drive/);
+  fill('jax','30'); assert.deepEqual([...settings.querySelectorAll('[data-flight-place-remove]')].map(b => b.dataset.flightPlaceRemove),['DCA','JAX']);
+  assert.match(settings.textContent,/JAX 30 min drive \+ 90 min at the airport/);
+  settings.querySelector('[data-flight-place-remove="DCA"]').click();
+  assert.deepEqual([...settings.querySelectorAll('[data-flight-place-remove]')].map(b => b.dataset.flightPlaceRemove),['JAX']);
+  assert.deepEqual(errors,[]);
+});
+
 test('the menu opens every page at its top, and tapping the page you are on goes back up', async t => {
   const {dom,w,doc,errors}=await fixture(); t.after(() => dom.window.close());
   const main=doc.querySelector('.house-main'), page=doc.scrollingElement || doc.documentElement;

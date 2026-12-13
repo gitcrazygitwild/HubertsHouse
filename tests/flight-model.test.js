@@ -107,12 +107,34 @@ test('one line for a flight, and when to leave for the airport', () => {
   assert.equal(m.flightHeadline(flight({ out:leg(Z(19), { actual:Z(19, 5) }), off:leg(Z(19, 15), { actual:Z(19, 20) }), in:leg(Z(20, 45), { estimated:Z(20, 50) }) })), 'In the air · lands 3:50 PM');
   assert.equal(m.flightHeadline(flight({ in:leg(Z(20, 45), { actual:Z(20, 30) }) })), 'Arrived 3:30 PM · 15 min early');
   assert.equal(m.flightHeadline(null), 'Waiting for FlightAware');
-  assert.deepEqual(m.leaveBy(flight()), { at:Z(17, 5), base:Z(19), drive:25, airport:90, adjusted:false });
+  assert.deepEqual(m.leaveBy(flight()), { at:Z(17, 5), base:Z(19), drive:25, airport:90, adjusted:false, from:null, source:'home' });
   const moved = m.leaveBy(flight({ out:leg(Z(19), { estimated:Z(19, 40) }) }));
   assert.equal(moved.at, Z(17, 30), 'a 40-minute delay buys 25 minutes'); assert.equal(moved.adjusted, true);
   assert.equal(m.leaveBy(flight(), { homeAirport:'BOS' }), null, 'only from home');
   assert.equal(m.leaveBy(flight({ out:leg(Z(19), { actual:Z(19) }) })), null);
   assert.equal(m.leaveBy(flight(), { driveMinutes:40, airportMinutes:60 }).at, Z(17, 20));
+});
+
+test('leaving from somewhere other than home: a saved place for that airport, or one flight’s own', () => {
+  const DCA = { code:'DCA', icao:'KDCA', faa:'DCA', tz:'America/New_York', city:'Washington', name:'Reagan National' };
+  const fromDC = flight({ origin:DCA }), places = [{ airport:'DCA', name:'Mom & Dad’s', driveMinutes:35, airportMinutes:120 }, { airport:'JAX', name:'', driveMinutes:30, airportMinutes:null }];
+  assert.equal(m.leaveBy(fromDC), null, 'another airport with nothing saved: no guess');
+  const dc = m.leaveBy(fromDC, { places });
+  assert.deepEqual([dc.at, dc.drive, dc.airport, dc.from, dc.source], [Z(16, 25), 35, 120, 'Mom & Dad’s', 'place']);
+  assert.equal(m.leaveText(dc), '35 min drive from Mom & Dad’s + 120 min at the airport');
+  const jax = m.leaveBy(flight({ origin:{ ...DCA, code:'JAX' } }), { places, airportMinutes:75 });
+  assert.deepEqual([jax.drive, jax.airport, jax.from], [30, 75, null], 'no time of its own: the household’s usual');
+  assert.equal(m.leaveText(jax), '30 min drive + 75 min at the airport');
+  // One flight's own wins everywhere, home included; its time at the airport falls back to the place's.
+  const own = m.leaveBy(fromDC, { places }, { name:'the office', driveMinutes:50, airportMinutes:null });
+  assert.deepEqual([own.at, own.from, own.airport, own.source], [Z(16, 10), 'the office', 120, 'flight']);
+  assert.equal(m.leaveBy(flight(), {}, { name:'work', driveMinutes:10, airportMinutes:60 }).at, Z(17, 50));
+  assert.equal(m.leaveBy(flight(), { places:[{ airport:'RIC', name:'x', driveMinutes:99 }] }).drive, 25, 'the home airport keeps the home drive');
+  assert.equal(m.leaveBy(fromDC, { places }, { driveMinutes:'soon' }).source, 'place', 'a broken one is ignored');
+  // The nudge says where from.
+  const record = { id:'aa1234-2026-12-06', status:fromDC, leaveFrom:null };
+  assert.equal(m.leaveAlert(record, { places }, new Date(Z(16, 5))).body, 'AA 1234 to Boston leaves DCA at 2:00 PM, on time · gate B4. 35 min drive from Mom & Dad’s + 120 min at the airport.');
+  assert.equal(m.leaveAlert({ ...record, leaveFrom:{ name:'the office', driveMinutes:50 } }, { places }, new Date(Z(15, 50))).title, 'Leave for the airport by 11:10 AM 🚗');
 });
 
 test('when to look again: sparing far out, every 15 minutes near takeoff, done after landing', () => {

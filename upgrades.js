@@ -253,7 +253,7 @@ function renderNowNext() {
   // The next flight, from a day and a half before it leaves until an hour after it lands.
   const flight = (flights?.flights || []).find(r => r.status && (Date.parse(expectedOut(r.status)) - +now < 36 * 3600000) && !(flightPhase(r.status) === 'arrived' && +now - Date.parse(expectedIn(r.status)) > 3600000));
   if (flight) {
-    const f = flight.status, leave = leaveBy(f, flights.settings), risk = flight.call?.risk, bad = f.cancelled || f.diverted || risk === 'high';
+    const f = flight.status, leave = leaveBy(f, flights.settings, flight.leaveFrom), risk = flight.call?.risk, bad = f.cancelled || f.diverted || risk === 'high';
     const leaveText = leave && Date.parse(leave.at) > +now - 3600000 && flightPhase(f) === 'scheduled' ? ` · leave by ${flightClock(leave.at, f.origin?.tz)}` : '';
     parts.push(tile({ tone:bad ? 'flight-warn' : 'flight', icon:'✈️', link:`<button type="button" class="nn-link" data-nn-flight="${esc(flight.id)}"><strong>${esc(flightLabel(f.ident))}</strong> to ${esc(f.destination?.city || f.destination?.code || '')}</button>`,
       detail:`${esc(flightHeadline(f))}${esc(leaveText)}`, sub:risk === 'some' || risk === 'high' ? esc(RISK_LABEL[risk]) : '' }));

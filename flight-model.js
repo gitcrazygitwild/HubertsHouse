@@ -308,17 +308,32 @@ export function flightHeadline(f) {
   return delay >= 5 ? `Delayed ${late(delay)} · now ${flightClock(expectedOut(f), tz)}` : `On time · ${flightClock(scheduledOut(f), tz)}`;
 }
 
-// When to leave home for a flight from the home airport: the scheduled time (or, once the
-// airline says it's 30+ minutes late, 15 minutes before its new time) minus the time at the
-// airport and the drive.
-export const FLIGHT_SETTINGS = { homeAirport:'RIC', driveMinutes:25, airportMinutes:90, cap:400 };
-export function leaveBy(f, settings = FLIGHT_SETTINGS) {
+// Where you leave from, and how long the drive and the airport take. In order: what was set
+// on this flight ("Leaving from" on its card: own), home for the home airport, then a place
+// saved for that airport in Settings → Flights (like Mom & Dad’s for DCA). Null when we don't
+// know (another airport with nothing saved).
+export const FLIGHT_SETTINGS = { homeAirport:'RIC', driveMinutes:25, airportMinutes:90, cap:400, places:[] };
+export const MAX_PLACES = 12;
+const wholeMinutes = v => Number.isInteger(v) && v >= 0;
+export function departurePlace(origin, settings = FLIGHT_SETTINGS, own = null) {
   const s = { ...FLIGHT_SETTINGS, ...(settings || {}) };
-  if (!f || f.cancelled || f.out?.actual || f.origin?.code !== s.homeAirport) return null;
+  const place = origin && origin !== s.homeAirport ? (s.places || []).find(p => p?.airport === origin) : null;
+  const usual = origin && origin === s.homeAirport ? { name:'', drive:s.driveMinutes, airport:s.airportMinutes, source:'home' }
+    : place ? { name:place.name || '', drive:place.driveMinutes, airport:place.airportMinutes ?? s.airportMinutes, source:'place' } : null;
+  if (own && wholeMinutes(own.driveMinutes)) return { name:own.name || '', drive:own.driveMinutes, airport:wholeMinutes(own.airportMinutes) ? own.airportMinutes : usual?.airport ?? s.airportMinutes, source:'flight' };
+  return usual;
+}
+// When to leave: the scheduled time (or, once the airline says it's 30+ minutes late, 15
+// minutes before its new time) minus the time at the airport and the drive.
+export function leaveBy(f, settings = FLIGHT_SETTINGS, own = null) {
+  if (!f || f.cancelled || f.out?.actual) return null;
+  const from = departurePlace(f.origin?.code, settings, own); if (!from) return null;
   const sched = scheduledOut(f); if (!sched) return null;
   const delay = airlineDelay(f), base = delay >= 30 ? add(sched, delay - 15) : sched;
-  return { at:add(base, -(s.airportMinutes + s.driveMinutes)), base, drive:s.driveMinutes, airport:s.airportMinutes, adjusted:delay >= 30 };
+  return { at:add(base, -(from.airport + from.drive)), base, drive:from.drive, airport:from.airport, adjusted:delay >= 30, from:from.name || null, source:from.source };
 }
+// "35 min drive from Mom & Dad’s + 120 min at the airport"
+export const leaveText = leave => `${leave.drive} min drive${leave.from ? ` from ${leave.from}` : ''} + ${leave.airport} min at the airport`;
 
 // ---------- When to look again ----------
 // Each look is one or two AeroAPI lookups, so the schedule tightens only near departure.
@@ -372,11 +387,11 @@ export function flightAlerts(prev, next, { id, call = null, prevCall = null, not
 }
 // The "leave for the airport" nudge, 15–30 minutes before the leave-by time (the job runs every 15).
 export function leaveAlert(record, settings, now = new Date()) {
-  const f = record.status, leave = leaveBy(f, settings); if (!leave) return null;
+  const f = record.status, leave = leaveBy(f, settings, record.leaveFrom); if (!leave) return null;
   const lead = (Date.parse(leave.at) - +now) / MIN; if (!(lead > 15 && lead <= 30)) return null;
   const tz = f.origin?.tz, delay = airlineDelay(f);
   return { kind:'flight', key:`flight:${record.id}:leave`, title:`Leave for the airport by ${flightClock(leave.at, tz)} 🚗`,
-    body:`${flightLabel(f.ident)} to ${f.destination?.city || f.destination?.code} leaves ${f.origin.code} at ${flightClock(expectedOut(f), tz)}${delay >= 5 ? ` (${late(delay)} late)` : ', on time'}${f.gate?.origin ? ` · gate ${f.gate.origin}` : ''}. ${leave.drive} min drive + ${leave.airport} min at the airport.`, url:'./#today' };
+    body:`${flightLabel(f.ident)} to ${f.destination?.city || f.destination?.code} leaves ${f.origin.code} at ${flightClock(expectedOut(f), tz)}${delay >= 5 ? ` (${late(delay)} late)` : ', on time'}${f.gate?.origin ? ` · gate ${f.gate.origin}` : ''}. ${leaveText(leave)}.`, url:'./#today' };
 }
 
 // ---------- Keeping score ----------

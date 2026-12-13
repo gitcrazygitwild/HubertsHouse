@@ -139,8 +139,53 @@ test('far-off flights wait until FlightAware lists them; the monthly cap stops l
   await assert.rejects(flights.handle('m1', { action:'refresh', id:'aa1234-2026-12-20' }), /50 FlightAware lookups are used up/);
 });
 
+test('leaving from somewhere else: for one flight, or saved for every flight from that airport', async () => {
+  const dca = { code:'KDCA', code_icao:'KDCA', code_iata:'DCA', code_lid:'DCA', timezone:'America/New_York', city:'Washington', name:'Reagan National' };
+  const { flights, db } = service({ fetch:fakeFetch({ flight:flightRaw({ origin:dca }) }) });
+  await flights.handle('m1', { action:'saveKey', key:APIKEY });
+  const added = (await flights.handle('m1', { action:'add', ident:'AA1234', date:'2026-12-20', departs:'2026-12-20T18:40:00Z' })).flight;
+  assert.equal(added.status.origin.code, 'DCA'); assert.equal(added.leaveFrom, null);
+  await assert.rejects(flights.handle('m1', { action:'leaveFrom', id:'aa1234-2026-12-20', leaveFrom:{ name:'x', driveMinutes:999 } }), /0 to 480/);
+  await assert.rejects(flights.handle('m1', { action:'leaveFrom', id:'aa9-2026-12-20', leaveFrom:null }), /isn’t tracked/);
+  // Just this flight.
+  let answer = await flights.handle('m1', { action:'leaveFrom', id:'aa1234-2026-12-20', leaveFrom:{ name:'  Mom & Dad’s ', driveMinutes:35, airportMinutes:120 } });
+  assert.deepEqual(answer.flight.leaveFrom, { name:'Mom & Dad’s', driveMinutes:35, airportMinutes:120 });
+  assert.deepEqual(answer.status.settings.places, [], 'not saved for the airport unless asked');
+  // Remembered for every flight from DCA: the place is saved and the flight goes back to using it.
+  answer = await flights.handle('m1', { action:'leaveFrom', id:'aa1234-2026-12-20', leaveFrom:{ name:'Mom & Dad’s', driveMinutes:40, airportMinutes:null }, remember:true });
+  assert.equal(answer.flight.leaveFrom, null);
+  assert.deepEqual(answer.status.settings.places, [{ airport:'DCA', name:'Mom & Dad’s', driveMinutes:40, airportMinutes:null }]);
+  assert.deepEqual(db.store.get('privateFlightSettings/home').places, answer.status.settings.places);
+  // Other settings leave the places alone; null goes back to the usual.
+  assert.equal((await flights.handle('m1', { action:'settings', settings:{ driveMinutes:20 } })).settings.places.length, 1);
+  await flights.handle('m1', { action:'leaveFrom', id:'aa1234-2026-12-20', leaveFrom:{ name:'', driveMinutes:10 } });
+  assert.equal((await flights.handle('m1', { action:'leaveFrom', id:'aa1234-2026-12-20', leaveFrom:null })).flight.leaveFrom, null);
+  assert.deepEqual((await flights.handle('m1', { action:'settings', settings:{ places:[] } })).settings.places, []);
+});
+
+test('the leave nudge from the 15-minute job uses where you’re leaving from', async () => {
+  const dca = { code:'KDCA', code_icao:'KDCA', code_iata:'DCA', code_lid:'DCA', timezone:'America/New_York', city:'Washington', name:'Reagan National' };
+  const { flights, sent, clock } = service({ fetch:fakeFetch({ flight:flightRaw({ origin:dca }) }) });
+  await flights.handle('m1', { action:'saveKey', key:APIKEY });
+  await flights.handle('m1', { action:'add', ident:'AA1234', date:'2026-12-20', departs:'2026-12-20T18:40:00Z' });
+  await flights.handle('m1', { action:'settings', settings:{ places:[{ airport:'DCA', name:'Mom & Dad’s', driveMinutes:35, airportMinutes:120 }] } });
+  clock.t = new Date('2026-12-20T15:45:00Z');   // leave by 16:05Z (18:40 less 35 + 120 min): the run 20 minutes ahead nudges
+  await flights.watch();
+  const nudge = sent.find(a => a.key.endsWith(':leave'));
+  assert.equal(nudge?.title, 'Leave for the airport by 11:05 AM 🚗');
+  assert.match(nudge.body, /35 min drive from Mom & Dad’s \+ 120 min at the airport\.$/);
+});
+
 test('settings and inputs are checked', async () => {
-  assert.deepEqual(cleanFlightSettings({ homeAirport:'ric', driveMinutes:30 }), { homeAirport:'RIC', driveMinutes:30, airportMinutes:90, cap:400 });
+  assert.deepEqual(cleanFlightSettings({ homeAirport:'ric', driveMinutes:30 }), { homeAirport:'RIC', driveMinutes:30, airportMinutes:90, cap:400, places:[] });
+  // Other airports: one per airport (the last wins), never the home airport, minutes checked.
+  const places = cleanFlightSettings({ places:[{ airport:'dca', name:' Mom & Dad’s ', driveMinutes:35 }, { airport:'RIC', name:'home?', driveMinutes:5 }, { airport:'DCA', name:'Mom & Dad’s', driveMinutes:40, airportMinutes:120 }] }).places;
+  assert.deepEqual(places, [{ airport:'DCA', name:'Mom & Dad’s', driveMinutes:40, airportMinutes:120 }]);
+  assert.throws(() => cleanFlightSettings({ places:[{ airport:'Dulles', driveMinutes:40 }] }), /three-letter/);
+  assert.throws(() => cleanFlightSettings({ places:[{ airport:'IAD', driveMinutes:-1 }] }), /0 to 480/);
+  assert.throws(() => cleanFlightSettings({ places:[{ airport:'IAD', driveMinutes:40, airportMinutes:5 }] }), /20 to 240/);
+  assert.throws(() => cleanFlightSettings({ places:Array.from({ length:13 }, (_, i) => ({ airport:`A${String.fromCharCode(65 + i)}A`, driveMinutes:10 })) }), /up to 12/);
+  assert.deepEqual(cleanFlightSettings({ homeAirport:'DCA' }, { places }).places, [], 'a place for what is now home is dropped');
   assert.throws(() => cleanFlightSettings({ homeAirport:'Richmond' }), /three-letter/);
   assert.throws(() => cleanFlightSettings({ cap:10 }), /50 to 3,000/);
   const { flights } = service();

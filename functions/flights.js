@@ -9,7 +9,7 @@
 // away; the FAA and Aviation Weather Center data are free and need no key.
 // Never logs the key, and never sends household details anywhere.
 import { summarizeFlight, pickFlight, flightCall, nextCheck, flightAlerts, leaveAlert, flightOutcome, airportProblems, parseTaf, weatherAround,
-  scheduledOut, expectedOut, expectedIn, flightPhase, normalizeIdent, FLIGHT_SETTINGS } from './shared/flight-model.js';
+  scheduledOut, expectedOut, expectedIn, flightPhase, normalizeIdent, FLIGHT_SETTINGS, MAX_PLACES } from './shared/flight-model.js';
 
 export class FlightError extends Error { constructor(code, message) { super(message); this.code = code; } }
 const AERO = 'https://aeroapi.flightaware.com/aeroapi';
@@ -22,21 +22,55 @@ const flightId = (ident, date) => `${ident}-${date}`.toLowerCase();
 
 export function cleanFlightSettings(input = {}, current = FLIGHT_SETTINGS) {
   const out = { ...FLIGHT_SETTINGS, ...Object.fromEntries(Object.entries(current || {}).filter(([, v]) => v !== undefined && v !== null)) };
-  const whole = (value, lo, hi) => Number.isInteger(value) && value >= lo && value <= hi;
   if (input.homeAirport !== undefined) { const code = String(input.homeAirport).trim().toUpperCase(); if (!/^[A-Z]{3}$/.test(code)) throw new FlightError('invalid-argument', 'Use the three-letter airport code, like RIC.'); out.homeAirport = code; }
   if (input.driveMinutes !== undefined) { if (!whole(input.driveMinutes, 0, 240)) throw new FlightError('invalid-argument', 'The drive should be 0 to 240 minutes.'); out.driveMinutes = input.driveMinutes; }
   if (input.airportMinutes !== undefined) { if (!whole(input.airportMinutes, 20, 240)) throw new FlightError('invalid-argument', 'Time at the airport should be 20 to 240 minutes.'); out.airportMinutes = input.airportMinutes; }
   if (input.cap !== undefined) { if (!whole(input.cap, 50, 3000)) throw new FlightError('invalid-argument', 'The monthly cap should be 50 to 3,000 lookups.'); out.cap = input.cap; }
+  // Other airports you fly from, each with where you leave from (Mom & Dad’s for DCA). One per
+  // airport; the home airport keeps its own drive above, so a place for it is dropped.
+  if (input.places !== undefined) {
+    if (!Array.isArray(input.places)) throw new FlightError('invalid-argument', 'Places should be a list.');
+    const byAirport = new Map();
+    for (const raw of input.places) {
+      const place = cleanPlace(raw);
+      if (place.airport !== out.homeAirport) { byAirport.delete(place.airport); byAirport.set(place.airport, place); }
+    }
+    if (byAirport.size > MAX_PLACES) throw new FlightError('invalid-argument', `Save up to ${MAX_PLACES} other airports.`);
+    out.places = [...byAirport.values()];
+  }
+  out.places = (out.places || []).filter(p => p.airport !== out.homeAirport);
   return out;
 }
 const cleanText = (value, max) => typeof value === 'string' ? value.replace(/[\u0000-\u001f]/g, ' ').trim().slice(0, max) : '';
+const whole = (value, lo, hi) => Number.isInteger(value) && value >= lo && value <= hi;
+// How long you need at the airport, or null for the household's usual time.
+function cleanAirportMinutes(value) {
+  if (value === undefined || value === null || value === '') return null;
+  if (!whole(value, 20, 240)) throw new FlightError('invalid-argument', 'Time at the airport should be 20 to 240 minutes.');
+  return value;
+}
+function cleanDrive(value) {
+  if (!whole(value, 0, 480)) throw new FlightError('invalid-argument', 'The drive should be 0 to 480 minutes.');
+  return value;
+}
+export function cleanPlace(raw = {}) {
+  const airport = String(raw?.airport || '').trim().toUpperCase();
+  if (!/^[A-Z]{3}$/.test(airport)) throw new FlightError('invalid-argument', 'Use the three-letter airport code, like DCA.');
+  return { airport, name:cleanText(raw.name, 40), driveMinutes:cleanDrive(raw.driveMinutes), airportMinutes:cleanAirportMinutes(raw.airportMinutes) };
+}
+// Where you leave from for one flight ("Leaving from" on its card), or null for the usual.
+export function cleanLeaveFrom(raw) {
+  if (raw === null || raw === undefined) return null;
+  if (typeof raw !== 'object') throw new FlightError('invalid-argument', 'Where are you leaving from?');
+  return { name:cleanText(raw.name, 40), driveMinutes:cleanDrive(raw.driveMinutes), airportMinutes:cleanAirportMinutes(raw.airportMinutes) };
+}
 
 export function createFlights({ db, key, encrypt, decrypt, fetch:get = globalThis.fetch, notify = async () => 0, now:clock = () => new Date() }) {
   const settingsRef = () => db.doc('privateFlightSettings/home');
   const col = () => db.collection('flights');
   async function loadSettings() {
     const data = (await settingsRef().get()).data() || {};
-    return { data, settings:cleanFlightSettings({}, { homeAirport:data.homeAirport, driveMinutes:data.driveMinutes, airportMinutes:data.airportMinutes, cap:data.cap }) };
+    return { data, settings:cleanFlightSettings({}, { homeAirport:data.homeAirport, driveMinutes:data.driveMinutes, airportMinutes:data.airportMinutes, cap:data.cap, places:Array.isArray(data.places) ? data.places : [] }) };
   }
   const apiKey = data => data.credential ? decrypt(data.credential, key(), OWNER).key : null;
   // Counts one AeroAPI lookup against the month's cap, before it's made.
@@ -143,7 +177,7 @@ export function createFlights({ db, key, encrypt, decrypt, fetch:get = globalThi
 
   const publicFlight = record => ({ id:record.id, ident:record.ident, date:record.date, departs:record.departs || null, label:record.label || '', source:record.source || null,
     status:record.status || null, inbound:record.inbound || null, airports:record.airports || {}, weather:record.weather || {}, call:record.call || null, calls:record.calls || [],
-    outcome:record.outcome || null, problem:record.problem || null, checkedAt:record.checkedAt || null, nextCheckAt:record.nextCheckAt || null, done:!!record.done });
+    outcome:record.outcome || null, problem:record.problem || null, checkedAt:record.checkedAt || null, nextCheckAt:record.nextCheckAt || null, done:!!record.done, leaveFrom:record.leaveFrom || null });
 
   async function handle(uid, input = {}) {
     const action = input.action, { data, settings } = await loadSettings();
@@ -197,6 +231,19 @@ export function createFlights({ db, key, encrypt, decrypt, fetch:get = globalThi
       const record = snap.data();
       if (record.status && record.checkedAt && +clock() - Date.parse(record.checkedAt) < 5 * MIN) return { flight:publicFlight({ id, ...record }), fresh:true };
       return { flight:publicFlight(await refresh(snap, { data, settings })) };
+    }
+    // Where you leave from for this flight (null goes back to the usual). With remember, it's
+    // also saved for every flight from that airport (not the home airport, which has its own).
+    if (action === 'leaveFrom') {
+      const id = String(input.id || ''); if (!/^[a-z0-9]{3,8}-\d{4}-\d{2}-\d{2}$/.test(id)) throw new FlightError('invalid-argument', 'Which flight?');
+      const ref = col().doc(id), snap = await ref.get(); if (!snap.exists) throw new FlightError('not-found', 'That flight isn’t tracked any more.');
+      const leaveFrom = cleanLeaveFrom(input.leaveFrom), airport = snap.data().status?.origin?.code;
+      if (input.remember && leaveFrom && airport && airport !== settings.homeAirport) {
+        const places = [...settings.places.filter(p => p.airport !== airport), { airport, ...leaveFrom }];
+        await settingsRef().set({ places:cleanFlightSettings({ places }, settings).places }, { merge:true });
+        await ref.update({ leaveFrom:null });   // the saved place covers it
+      } else await ref.update({ leaveFrom });
+      return { flight:publicFlight({ id, ...(await ref.get()).data() }), status:await handle(uid, { action:'status' }) };
     }
     throw new FlightError('invalid-argument', 'Choose a flights action.');
   }
