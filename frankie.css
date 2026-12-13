@@ -265,6 +265,19 @@ rect.is-hovered.mark-night,rect.is-hovered.mark-nap { stroke:var(--card); stroke
 .ring-next-path { fill:none; stroke:var(--accent); stroke-width:2; stroke-dasharray:2 4; stroke-linecap:round; opacity:.7; }
 .ring-next { fill:var(--card); stroke:var(--accent); stroke-width:2.5; }
 .ring-center { position:absolute; inset:28%; display:grid; place-content:center; justify-items:center; text-align:center; pointer-events:none; }
+.ring-center > div { display:grid; justify-items:center; }
+/* Tap targets (under the drawing, which lets the pointer through): the picked one glows. */
+.ring-face svg > :not(.ring-hits) { pointer-events:none; }
+.ring-hit { cursor:pointer; -webkit-tap-highlight-color:transparent; outline:none; }
+path.ring-hit { fill:none; stroke:transparent; stroke-width:32; pointer-events:stroke; }
+circle.ring-hit { fill:transparent; pointer-events:all; }
+path.ring-hit:hover { stroke:color-mix(in srgb, var(--text) 8%, transparent); } circle.ring-hit:hover { fill:color-mix(in srgb, var(--text) 10%, transparent); }
+path.ring-hit.is-picked { stroke:color-mix(in srgb, var(--accent) 30%, transparent); } circle.ring-hit.is-picked { fill:color-mix(in srgb, var(--accent) 30%, transparent); }
+path.ring-hit:focus-visible { stroke:color-mix(in srgb, var(--accent) 45%, transparent); } circle.ring-hit:focus-visible { fill:color-mix(in srgb, var(--accent) 45%, transparent); }
+.ring-detail strong { font-size:24px; }
+.ring-detail span { max-width:13em; }
+.ring-detail[data-kind="night"] small { color:var(--chart-night); } .ring-detail[data-kind="nap"] small { color:var(--chart-nap); }
+.ring-detail[data-kind="bottle"] small { color:var(--chart-bottle); } .ring-detail[data-kind="next"] small { color:var(--accent); } .ring-detail[data-kind="awake"] small { color:var(--muted); }
 .ring-center small { font-size:10px; font-weight:700; letter-spacing:.08em; text-transform:uppercase; color:var(--frankie-ink); }
 .ring-center strong { font-family:var(--serif, Georgia, serif); font-weight:400; font-size:30px; line-height:1.1; }
 .ring-center span { font-size:11px; color:var(--muted); }
@@ -278,7 +291,7 @@ rect.is-hovered.mark-night,rect.is-hovered.mark-nap { stroke:var(--card); stroke
 .ring-key .is-night { background:var(--chart-night); } .ring-key .is-nap { background:var(--chart-nap); }
 .ring-key .is-bottle { background:var(--chart-bottle); border-radius:50%; } .ring-key .is-next { border:2px solid var(--accent); border-radius:50%; width:8px; height:8px; }
 @media (prefers-reduced-motion:reduce) { .ring-sleep.is-live { animation:none; } }
-@media (max-width:650px) { .day-ring { grid-template-columns:1fr; } .ring-face { max-width:290px; justify-self:center; } .ring-center strong { font-size:26px; } }
+@media (max-width:650px) { .day-ring { grid-template-columns:1fr; } .ring-face { max-width:290px; justify-self:center; } .ring-center strong { font-size:26px; } .ring-center .ring-detail strong { font-size:22px; } }
 
 /* Frankie's week, as story cards (story-view.js). */
 .awards-head-actions { display:flex; align-items:center; gap:10px; flex-wrap:wrap; justify-content:flex-end; }
