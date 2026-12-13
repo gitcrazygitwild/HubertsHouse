@@ -8,8 +8,13 @@
 // Every AeroAPI request counts toward a monthly cap (default 400) so the bill can't run
 // away; the FAA and Aviation Weather Center data are free and need no key.
 // Never logs the key, and never sends household details anywhere.
+//
+// "Leaving from" can be a real address (Google Maps, maps.js): the search in the form, and
+// each such flight's drive with traffic for its day and time, kept on the flight as `route`
+// (see routePlan in flight-model.js for when it's asked again). Those count toward MAPS_CAP.
 import { summarizeFlight, pickFlight, flightCall, nextCheck, flightAlerts, leaveAlert, flightOutcome, airportProblems, parseTaf, weatherAround,
-  scheduledOut, expectedOut, expectedIn, flightPhase, normalizeIdent, FLIGHT_SETTINGS, MAX_PLACES } from './shared/flight-model.js';
+  scheduledOut, expectedOut, expectedIn, flightPhase, normalizeIdent, routePlan, FLIGHT_SETTINGS, MAX_PLACES, MAPS_CAP } from './shared/flight-model.js';
+import { createMaps } from './maps.js';
 
 export class FlightError extends Error { constructor(code, message) { super(message); this.code = code; } }
 const AERO = 'https://aeroapi.flightaware.com/aeroapi';
@@ -39,7 +44,16 @@ export function cleanFlightSettings(input = {}, current = FLIGHT_SETTINGS) {
     out.places = [...byAirport.values()];
   }
   out.places = (out.places || []).filter(p => p.airport !== out.homeAirport);
+  // Home's address, so drives from home use traffic too (driveMinutes above is the fallback).
+  if (input.homePlace !== undefined) out.homePlace = input.homePlace === null ? null : { name:'', ...cleanSpot(input.homePlace, true) };
   return out;
+}
+// A Google place picked in the search: its id and address (both or neither).
+function cleanSpot(raw, required = false) {
+  const placeId = typeof raw?.placeId === 'string' ? raw.placeId.trim() : '';
+  if (!placeId) { if (required) throw new FlightError('invalid-argument', 'Pick the address from the list.'); return {}; }
+  if (!/^[A-Za-z0-9_-]{10,300}$/.test(placeId)) throw new FlightError('invalid-argument', 'Pick the address from the list.');
+  return { placeId, address:cleanText(raw.address, 160) };
 }
 const cleanText = (value, max) => typeof value === 'string' ? value.replace(/[\u0000-\u001f]/g, ' ').trim().slice(0, max) : '';
 const whole = (value, lo, hi) => Number.isInteger(value) && value >= lo && value <= hi;
@@ -53,24 +67,65 @@ function cleanDrive(value) {
   if (!whole(value, 0, 480)) throw new FlightError('invalid-argument', 'The drive should be 0 to 480 minutes.');
   return value;
 }
+// With an address the drive minutes are optional (Google Maps works them out; typed ones are the fallback).
+const driveFor = (raw, spot) => spot.placeId && (raw?.driveMinutes === undefined || raw?.driveMinutes === null || raw?.driveMinutes === '') ? null : cleanDrive(raw?.driveMinutes);
 export function cleanPlace(raw = {}) {
   const airport = String(raw?.airport || '').trim().toUpperCase();
   if (!/^[A-Z]{3}$/.test(airport)) throw new FlightError('invalid-argument', 'Use the three-letter airport code, like DCA.');
-  return { airport, name:cleanText(raw.name, 40), driveMinutes:cleanDrive(raw.driveMinutes), airportMinutes:cleanAirportMinutes(raw.airportMinutes) };
+  const spot = cleanSpot(raw);
+  return { airport, name:cleanText(raw.name, 40), driveMinutes:driveFor(raw, spot), airportMinutes:cleanAirportMinutes(raw.airportMinutes), ...spot };
 }
 // Where you leave from for one flight ("Leaving from" on its card), or null for the usual.
 export function cleanLeaveFrom(raw) {
   if (raw === null || raw === undefined) return null;
   if (typeof raw !== 'object') throw new FlightError('invalid-argument', 'Where are you leaving from?');
-  return { name:cleanText(raw.name, 40), driveMinutes:cleanDrive(raw.driveMinutes), airportMinutes:cleanAirportMinutes(raw.airportMinutes) };
+  const spot = cleanSpot(raw);
+  return { name:cleanText(raw.name, 40), driveMinutes:driveFor(raw, spot), airportMinutes:cleanAirportMinutes(raw.airportMinutes), ...spot };
 }
+const ROUTE_PROBLEM = { 'failed-precondition':'maps-off', 'permission-denied':'maps-denied', 'resource-exhausted':'maps-cap', 'not-found':'no-route' };
 
-export function createFlights({ db, key, encrypt, decrypt, fetch:get = globalThis.fetch, notify = async () => 0, now:clock = () => new Date() }) {
+export function createFlights({ db, key, encrypt, decrypt, fetch:get = globalThis.fetch, notify = async () => 0, now:clock = () => new Date(), maps = createMaps({ fetch:get }) }) {
   const settingsRef = () => db.doc('privateFlightSettings/home');
   const col = () => db.collection('flights');
   async function loadSettings() {
     const data = (await settingsRef().get()).data() || {};
-    return { data, settings:cleanFlightSettings({}, { homeAirport:data.homeAirport, driveMinutes:data.driveMinutes, airportMinutes:data.airportMinutes, cap:data.cap, places:Array.isArray(data.places) ? data.places : [] }) };
+    return { data, settings:cleanFlightSettings({}, { homeAirport:data.homeAirport, driveMinutes:data.driveMinutes, airportMinutes:data.airportMinutes, cap:data.cap, places:Array.isArray(data.places) ? data.places : [], homePlace:data.homePlace || null }) };
+  }
+  // Counts one Google Maps request against the month's cap, before it's made.
+  async function spendMaps() {
+    return db.runTransaction(async tx => {
+      const snap = await tx.get(settingsRef()), data = snap.data() || {}, month = monthOf(clock());
+      const used = data.mapsUsage?.month === month ? data.mapsUsage.calls || 0 : 0;
+      if (used >= MAPS_CAP) throw new FlightError('resource-exhausted', `This month’s ${MAPS_CAP} Google Maps lookups are used up; drives use the minutes you typed until next month.`);
+      tx.set(settingsRef(), { mapsUsage:{ month, calls:used + 1 } }, { merge:true });
+      return used + 1;
+    });
+  }
+  // Remembers (or clears) the last Maps problem, for Settings → Flights.
+  const mapsHealth = problem => settingsRef().set({ mapsProblem:problem || null, mapsProblemAt:problem ? clock().toISOString() : null }, { merge:true }).catch(() => {});
+  // A flight's drive with traffic: two asks at most (the second at the leave time the first implies).
+  async function computeRoute(plan) {
+    await spendMaps();
+    let got = await maps.drive({ placeId:plan.placeId, airport:plan.airport, departAt:plan.departAt, model:plan.model }), departAt = plan.departAt;
+    const better = plan.base - (plan.airportMinutes + got.minutes) * MIN;
+    if (Math.abs(better - departAt) > 10 * MIN && better > +clock() + 5 * MIN) { await spendMaps(); got = await maps.drive({ placeId:plan.placeId, airport:plan.airport, departAt:better, model:plan.model }); departAt = better; }
+    return { key:plan.key, minutes:got.minutes, typical:got.typical, miles:got.miles, departAt:new Date(departAt).toISOString(), busy:plan.busy || null, live:plan.live, model:plan.model, checkedAt:clock().toISOString(), count:plan.count };
+  }
+  // Works out the drive when it's due (or always, with force); a failure is kept on the flight
+  // (routeProblem) and the typed minutes stay in use.
+  async function updateRoute(ref, record, settings, { force = false } = {}) {
+    const plan = routePlan(record, settings, clock(), { force }); if (!plan) return record;
+    try {
+      const route = await computeRoute(plan);
+      await ref.update({ route, routeProblem:null, routeProblemAt:null });
+      if (record.routeProblem || force) await mapsHealth(null);
+      return { ...record, route, routeProblem:null, routeProblemAt:null };
+    } catch (error) {
+      const routeProblem = ROUTE_PROBLEM[error.code] || 'unavailable', at = clock().toISOString();
+      await ref.update({ routeProblem, routeProblemAt:at }).catch(() => {});
+      if (routeProblem === 'maps-off' || routeProblem === 'maps-denied') await mapsHealth(routeProblem);
+      return { ...record, routeProblem, routeProblemAt:at, routeMessage:error.message };
+    }
   }
   const apiKey = data => data.credential ? decrypt(data.credential, key(), OWNER).key : null;
   // Counts one AeroAPI lookup against the month's cap, before it's made.
@@ -172,18 +227,31 @@ export function createFlights({ db, key, encrypt, decrypt, fetch:get = globalThi
     Object.assign(update, { status, inbound:inbound || null, airports, weather, call, calls:next.calls, outcome:outcome || null, notified, problem:null, nextCheckAt:nextAt, done:nextAt == null });
     await doc.ref.update(update);
     if (alerts.length) await notify(alerts).catch(() => 0);
-    return { ...record, ...update };
+    return updateRoute(doc.ref, { ...record, ...update }, settings);
   }
 
   const publicFlight = record => ({ id:record.id, ident:record.ident, date:record.date, departs:record.departs || null, label:record.label || '', source:record.source || null,
     status:record.status || null, inbound:record.inbound || null, airports:record.airports || {}, weather:record.weather || {}, call:record.call || null, calls:record.calls || [],
-    outcome:record.outcome || null, problem:record.problem || null, checkedAt:record.checkedAt || null, nextCheckAt:record.nextCheckAt || null, done:!!record.done, leaveFrom:record.leaveFrom || null });
+    outcome:record.outcome || null, problem:record.problem || null, checkedAt:record.checkedAt || null, nextCheckAt:record.nextCheckAt || null, done:!!record.done, leaveFrom:record.leaveFrom || null,
+    route:record.route || null, routeProblem:record.routeProblem || null });
 
   async function handle(uid, input = {}) {
     const action = input.action, { data, settings } = await loadSettings();
     if (action === 'status') {
       const month = monthOf(clock());
-      return { configured:!!data.credential, keyAddedAt:data.keyAddedAt || null, settings, usage:{ month, calls:data.usage?.month === month ? data.usage.calls || 0 : 0, cap:settings.cap } };
+      return { configured:!!data.credential, keyAddedAt:data.keyAddedAt || null, settings, usage:{ month, calls:data.usage?.month === month ? data.usage.calls || 0 : 0, cap:settings.cap },
+        maps:{ month, calls:data.mapsUsage?.month === month ? data.mapsUsage.calls || 0 : 0, cap:MAPS_CAP, problem:data.mapsProblem || null } };
+    }
+    // The address search in "Leaving from" (and Settings → Flights).
+    if (action === 'placeSearch') {
+      const query = cleanText(input.query, 120), session = String(input.session || '');
+      if (query.length < 3) return { suggestions:[] };
+      if (!/^[A-Za-z0-9_-]{8,36}$/.test(session)) throw new FlightError('invalid-argument', 'Start the search again.');
+      try { await spendMaps(); const suggestions = await maps.suggest(query, session); if (data.mapsProblem) await mapsHealth(null); return { suggestions }; }
+      catch (error) {
+        if (error.code === 'failed-precondition' || error.code === 'permission-denied') await mapsHealth(ROUTE_PROBLEM[error.code]);
+        throw error instanceof FlightError ? error : new FlightError(error.code === 'not-found' ? 'unavailable' : error.code || 'unavailable', error.message);
+      }
     }
     if (action === 'saveKey') {
       const value = String(input.key || '').trim();
@@ -200,6 +268,11 @@ export function createFlights({ db, key, encrypt, decrypt, fetch:get = globalThi
     if (action === 'settings') {
       const next = cleanFlightSettings(input.settings || {}, settings);
       await settingsRef().set(next, { merge:true });
+      // Flights that now leave from an address get their drive worked out straight away.
+      if (input.settings?.homePlace !== undefined || input.settings?.places !== undefined) {
+        const active = (await col().where('done', '==', false).get()).docs.filter(d => d.data().status).slice(0, 4);
+        for (const doc of active) await updateRoute(doc.ref, { id:doc.id, ...doc.data() }, next);
+      }
       return handle(uid, { action:'status' });
     }
     if (action === 'add') {
@@ -238,12 +311,16 @@ export function createFlights({ db, key, encrypt, decrypt, fetch:get = globalThi
       const id = String(input.id || ''); if (!/^[a-z0-9]{3,8}-\d{4}-\d{2}-\d{2}$/.test(id)) throw new FlightError('invalid-argument', 'Which flight?');
       const ref = col().doc(id), snap = await ref.get(); if (!snap.exists) throw new FlightError('not-found', 'That flight isn’t tracked any more.');
       const leaveFrom = cleanLeaveFrom(input.leaveFrom), airport = snap.data().status?.origin?.code;
+      let using = settings;
       if (input.remember && leaveFrom && airport && airport !== settings.homeAirport) {
         const places = [...settings.places.filter(p => p.airport !== airport), { airport, ...leaveFrom }];
-        await settingsRef().set({ places:cleanFlightSettings({ places }, settings).places }, { merge:true });
+        using = { ...settings, places:cleanFlightSettings({ places }, settings).places };
+        await settingsRef().set({ places:using.places }, { merge:true });
         await ref.update({ leaveFrom:null });   // the saved place covers it
       } else await ref.update({ leaveFrom });
-      return { flight:publicFlight({ id, ...(await ref.get()).data() }), status:await handle(uid, { action:'status' }) };
+      // An address: work out the drive with traffic now, so the card shows it right away.
+      const record = await updateRoute(ref, { id, ...(await ref.get()).data() }, using, { force:true });
+      return { flight:publicFlight(record), status:await handle(uid, { action:'status' }), routeMessage:record.routeMessage || null };
     }
     throw new FlightError('invalid-argument', 'Choose a flights action.');
   }
@@ -260,13 +337,21 @@ export function createFlights({ db, key, encrypt, decrypt, fetch:get = globalThi
       try { fresh.set(doc.id, await refresh(doc, { data, settings, sources })); checked++; }
       catch (error) { failed++; if (error.code === 'resource-exhausted' || error.code === 'failed-precondition') break; }
     }
+    // Drives with traffic that are due between FlightAware looks (today's traffic, a moved leave-by).
+    let routes = 0;
+    for (const doc of active) {
+      if (fresh.has(doc.id) || routes >= 4) continue;
+      const record = { id:doc.id, ...doc.data() };
+      if (!routePlan(record, settings, new Date(now))) continue;
+      fresh.set(doc.id, await updateRoute(doc.ref, record, settings)); routes++;
+    }
     // The "leave for the airport" nudge comes from what we already know: no lookup needed.
     const leave = active.map(d => leaveAlert(fresh.get(d.id) || { id:d.id, ...d.data() }, settings, new Date(now))).filter(Boolean);
     if (leave.length) await notify(leave).catch(() => 0);
     // Forget finished flights after four months (the scoreboard reads the rest).
     const old = await col().where('done', '==', true).get().catch(() => null);
     for (const doc of old?.docs || []) if (Date.parse(`${doc.data().date}T12:00:00Z`) < now - 120 * 24 * HOUR) await doc.ref.delete().catch(() => {});
-    return { checked, failed, flights:active.length, leave:leave.length };
+    return { checked, failed, flights:active.length, leave:leave.length, routes };
   }
   return { handle, watch, refresh };
 }

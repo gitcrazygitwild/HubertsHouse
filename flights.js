@@ -8,8 +8,9 @@ import { escapeHTML as esc } from './household-model.js';
 import { renderHTML } from './dom.js';
 import { showNotice, showView } from './household.js';
 import { flightLabel, flightHeadline, flightPhase, flightClock, flightDay, leaveBy, leaveText, departurePlace, RISK_LABEL, scheduledOut, expectedOut, scheduledIn, expectedIn, airlineDelay,
-  flightRecord, FLIGHT_SETTINGS, MAX_PLACES, flightCall, summarizeFlight, AIRLINES } from './flight-model.js';
+  flightRecord, FLIGHT_SETTINGS, MAX_PLACES, MAPS_CAP, flightCall, summarizeFlight, AIRLINES, routePlan, busyTravel, trafficText } from './flight-model.js';
 import { spottedFlights, eventFlights } from './flight-spot.js';
+import { addressBoxHTML, addressValue, addressQuery, wireAddressBoxes } from './address-search.js';
 
 const $ = id => document.getElementById(id);
 const HOUR = 3600000, DISMISSED = 'hh_flight_dismissed';
@@ -56,20 +57,27 @@ function timeRow(label, part, tz) {
   const shown = part.actual || part.estimated, moved = shown && part.scheduled && Math.abs(Date.parse(shown) - Date.parse(part.scheduled)) >= 5 * 60000;
   return `<div><dt>${label}</dt><dd>${part.actual ? `<b>${esc(at(part.actual, tz))}</b> <small>actual</small>` : esc(at(part.estimated || part.scheduled, tz))}${moved ? ` <s>${esc(at(part.scheduled, tz))}</s>` : ''}</dd></div>`;
 }
-// "Leaving from" for one flight: where you start, the drive and the time at the airport. Opens
-// under the leave-by line (hidden until asked); saving can also remember it for every flight
-// from that airport (Settings → Flights → Other airports).
+// Why a drive with traffic couldn't be worked out (the flight's routeProblem).
+const ROUTE_TROUBLE = { 'maps-off':'Google Maps isn’t switched on yet (Settings → Flights)', 'maps-denied':'Google Maps turned the request down (Settings → Flights)',
+  'maps-cap':'this month’s Google Maps lookups are used up', 'no-route':'Google Maps couldn’t find a drive from there', unavailable:'Google Maps didn’t answer; trying again soon' };
+const routeTrouble = record => ROUTE_TROUBLE[record.routeProblem] || '';
+// "Leaving from" for one flight: where you start (an address from the search, or just a name
+// and minutes), the drive and the time at the airport. Opens under the leave-by line (hidden
+// until asked); saving can also remember it for every flight from that airport (Settings →
+// Flights → Other airports). With an address the drive is worked out with traffic.
 function leaveFromFormHTML(record, settings, { open = false, working = false } = {}) {
   const s = { ...FLIGHT_SETTINGS, ...(settings || {}) }, id = esc(record.id), code = record.status?.origin?.code || '';
-  const own = record.leaveFrom || null, usual = code ? departurePlace(code, s) : null, now = departurePlace(code, s, own) || { name:'', drive:'', airport:s.airportMinutes };
+  const own = record.leaveFrom || null, usual = code ? departurePlace(code, s) : null, now = departurePlace(code, s, own) || { name:'', drive:null, airport:s.airportMinutes };
   const remember = code && code !== s.homeAirport ? `<label class="flight-from-remember"><input type="checkbox" data-from-remember /> Use for every flight from ${esc(code)}</label>` : '';
   const back = own ? `<button type="button" class="btn" data-flight-from-reset="${id}"${working ? ' disabled' : ''}>${usual ? `Back to ${esc(usual.source === 'home' ? 'home' : usual.name || code)}` : 'Clear'}</button>` : '';
   return `<form class="flight-from" data-flight-from-form="${id}"${open ? '' : ' hidden'}>
+    ${addressBoxHTML({ key:`from-${record.id}`, label:'Leaving from', placeId:now.placeId || '', address:now.address || '', placeholder:'Search an address, hotel or place' })}
     <div class="flight-fields">
-      <label class="field"><span>Leaving from</span><input data-from-name maxlength="40" value="${esc(now.name)}" placeholder="${now.source === 'home' ? 'Home' : 'Mom & Dad’s'}" /></label>
-      <label class="field"><span>Drive (min)</span><input data-from-drive type="number" inputmode="numeric" min="0" max="480" required value="${esc(now.drive)}" /></label>
+      <label class="field"><span>Call it</span><input data-from-name maxlength="40" value="${esc(now.name)}" placeholder="${now.source === 'home' ? 'Home' : 'Mom & Dad’s'}" /></label>
+      <label class="field"><span>Drive (min)</span><input data-from-drive type="number" inputmode="numeric" min="0" max="480" value="${esc(now.drive ?? '')}" placeholder="${now.placeId ? 'Auto' : ''}" /></label>
       <label class="field"><span>At the airport (min)</span><input data-from-airport type="number" inputmode="numeric" min="20" max="240" value="${esc(now.airport)}" /></label>
-    </div>${remember}
+    </div>
+    <p class="tiny muted flight-from-hint">Pick an address and the drive${code ? ` to ${esc(code)}` : ''} is worked out with traffic for that day and time. Minutes typed are used only if it can’t be.</p>${remember}
     <div class="flight-actions"><button type="submit" class="btn btn-primary"${working ? ' disabled' : ''}>Save</button>${back}<button type="button" class="btn" data-flight-from-cancel="${id}">Cancel</button></div>
   </form>`;
 }
@@ -79,15 +87,21 @@ export function flightCardHTML(record, { settings = FLIGHT_SETTINGS, now = new D
   const form = leaveFromFormHTML(record, settings, { open, working });
   if (!f) {
     // FlightAware doesn't list it yet, so the airport isn't known: say where you're starting from ahead of time.
-    const own = record.leaveFrom, ownLine = own ? `🚗 Leaving from <strong>${esc(own.name || 'somewhere else')}</strong> <small>${esc(leaveText({ drive:own.driveMinutes, airport:own.airportMinutes ?? settings?.airportMinutes ?? FLIGHT_SETTINGS.airportMinutes, from:null }))}</small> <button type="button" class="text-link" data-flight-from-edit="${id}">Change</button>`
+    const own = record.leaveFrom, ownAirport = own?.airportMinutes ?? settings?.airportMinutes ?? FLIGHT_SETTINGS.airportMinutes;
+    const ownText = own?.placeId ? `drive worked out with traffic once FlightAware lists the flight + ${ownAirport} min at the airport` : leaveText({ drive:own?.driveMinutes, airport:ownAirport, from:null });
+    const ownLine = own ? `🚗 Leaving from <strong>${esc(own.name || own.address || 'somewhere else')}</strong> <small>${esc(ownText)}</small> <button type="button" class="text-link" data-flight-from-edit="${id}">Change</button>`
       : `🚗 <button type="button" class="text-link" data-flight-from-edit="${id}">Not leaving from home?</button>`;
     return `<article class="flight" data-flight="${id}" data-tone="plain"><header class="flight-head"><div class="flight-name"><strong>✈️ ${label}</strong><span>${airline}${record.label ? ` · ${esc(record.label)}` : ''}</span></div><span class="flight-badge">${esc(dateLabel(record.date))}</span></header>
     <p class="flight-note">${problemHTML(record)}</p><p class="flight-leave">${ownLine}</p>${form}<div class="flight-actions"><button type="button" class="btn" data-flight-remove="${id}"${working ? ' disabled' : ''}>Stop tracking</button></div></article>`;
   }
-  const phase = flightPhase(f), tz = f.origin?.tz, dtz = f.destination?.tz, leave = leaveBy(f, settings, record.leaveFrom), c = record.call, t = tone(record);
+  const phase = flightPhase(f), tz = f.origin?.tz, dtz = f.destination?.tz, leave = leaveBy(f, settings, record.leaveFrom, record.route), c = record.call, t = tone(record);
   const ahead = phase === 'scheduled' && !f.cancelled && Date.parse(expectedOut(f)) > +now;
-  const leaveLine = leave && Date.parse(leave.at) > +now - HOUR ? `<p class="flight-leave">🚗 <strong>Leave by ${esc(at(leave.at, tz))}</strong> <small>${esc(leaveText(leave))}${leave.adjusted ? ', using the airline’s new time' : ''}</small> <button type="button" class="text-link" data-flight-from-edit="${id}">Change</button></p>${form}`
+  const place = departurePlace(f.origin?.code, settings, record.leaveFrom, record.route), trouble = place?.placeId && !place.traffic ? routeTrouble(record) : '';
+  const change = `<button type="button" class="text-link" data-flight-from-edit="${id}">Change</button>`;
+  const leaveLine = leave && Date.parse(leave.at) > +now - HOUR ? `<p class="flight-leave">🚗 <strong>Leave by ${esc(at(leave.at, tz))}</strong> <small>${esc(leaveText(leave, tz))}${leave.adjusted ? ', using the airline’s new time' : ''}${trouble ? ` · traffic not checked: ${esc(trouble)}` : ''}</small> ${change}</p>${form}`
+    : !leave && ahead && place?.placeId ? `<p class="flight-leave">🚗 ${trouble ? `Couldn’t work out the drive from <strong>${esc(place.name || place.address)}</strong> <small>${esc(trouble)}; add the minutes to use meanwhile</small>` : `Working out the drive from <strong>${esc(place.name || place.address)}</strong> with traffic…`} ${change}</p>${form}`
     : !leave && ahead ? `<p class="flight-leave">🚗 <button type="button" class="text-link" data-flight-from-edit="${id}">Set your drive to ${esc(f.origin?.code || 'the airport')}</button> <small>for a leave-by time</small></p>${form}` : '';
+  const route = place?.traffic, routeNote = route ? `<p class="tiny muted">Drive from ${esc(place.name || place.address || 'home')}: ${route.minutes} min ${route.live ? 'with today’s traffic' : `with traffic for ${esc(flightDay(route.departAt, tz))}, ${esc(at(route.departAt, tz))}`}${route.typical ? ` (${route.typical} min with none)` : ''}${route.miles ? `, ${route.miles} mi` : ''}${route.busy ? `, cautious for ${esc(route.busy)}` : ''}. From Google Maps, checked ${esc(flightClock(route.checkedAt))}.</p>` : '';
   const progress = phase === 'in-air' && Number.isFinite(f.progress) ? Math.max(4, Math.min(96, f.progress)) : phase === 'arrived' || phase === 'landed' ? 100 : 0;
   const callLine = c && c.risk !== 'final' && c.risk !== 'cancelled' ? `<div class="flight-call is-${esc(c.risk)}"><strong>Our call: ${esc(RISK_LABEL[c.risk] || '')}${c.minutes >= 10 && c.minutes > airlineDelay(f) + 5 ? ` · likely ~${esc(late(c.minutes))} late` : ''}</strong>
     <ul>${c.reasons.slice(0, 4).map(r => `<li class="is-${esc(r.tone)}"><span aria-hidden="true">${esc(r.icon)}</span> ${esc(r.text)}</li>`).join('')}</ul></div>` : '';
@@ -103,6 +117,7 @@ export function flightCardHTML(record, { settings = FLIGHT_SETTINGS, now = new D
     ${callLine}
     <details class="flight-more"><summary>Details</summary>
       <dl class="flight-times">${timeRow('Leaves the gate', f.out, tz)}${timeRow('Takes off', f.off, tz)}${timeRow('Lands', f.on, dtz)}${timeRow('At the gate', f.in, dtz)}</dl>
+      ${routeNote}
       ${f.aircraft || f.registration ? `<p class="tiny muted">Plane: ${esc([f.aircraft, f.registration].filter(Boolean).join(' · '))}${record.inbound ? ` · comes in as ${esc(flightLabel(record.inbound.ident))} from ${esc(record.inbound.origin?.code || '?')}` : ''}</p>` : ''}
       ${earlier.length > 1 ? `<p class="tiny muted">Our calls so far: ${earlier.map(x => `${esc(flightClock(x.at))} ${x.minutes >= 5 ? `+${x.minutes}m` : 'on time'}`).join(' → ')}</p>` : ''}
       ${record.outcome?.hit != null ? `<p class="tiny muted">${record.outcome.hit ? '🎯' : '🙈'} We said ${record.outcome.called >= 5 ? `about ${esc(late(record.outcome.called))} late` : 'on time'}; it left ${record.outcome.actual >= 5 ? `${esc(late(record.outcome.actual))} late` : 'on time'}.</p>` : ''}
@@ -121,31 +136,38 @@ export function flightsPanelHTML({ flights = [], spotted = [], configured = fals
 }
 export function flightSettingsHTML(s, { demo:preview = false, tracked = 0 } = {}) {
   const st = { ...FLIGHT_SETTINGS, ...(s?.settings || {}) };
-  const fields = `<div class="flight-fields">
+  // Google Maps (addresses, drives with traffic): this month's use, and how to switch it on if it isn't.
+  const maps = s?.maps, mapsLine = `<p class="tiny muted flight-maps">${maps?.problem === 'maps-off' || maps?.problem === 'maps-denied'
+    ? `⚠️ Drive times with traffic need Google Maps switched on once. In Google Cloud Shell, run <code>gcloud services enable places.googleapis.com routes.googleapis.com --project huberts-house</code>.`
+    : `Addresses and drives with traffic come from Google Maps${maps ? `: ${maps.calls} of ${maps.cap || MAPS_CAP} lookups this month` : ''}.`}</p>`;
+  const home = `<div class="flight-home-address">${addressBoxHTML({ key:'flight-home', label:'Home address (for drives with traffic)', placeId:st.homePlace?.placeId || '', address:st.homePlace?.address || '', placeholder:'Search your street address' })}
+    ${st.homePlace ? '<button type="button" class="text-link" data-flight-home-clear>Clear</button>' : ''}</div>`;
+  const fields = `${home}<div class="flight-fields">
     <label class="field"><span>Home airport</span><input data-flight-setting="homeAirport" value="${esc(st.homeAirport)}" maxlength="3" autocapitalize="characters" /></label>
-    <label class="field"><span>Drive to the airport (min)</span><input data-flight-setting="driveMinutes" type="number" min="0" max="240" value="${st.driveMinutes}" /></label>
+    <label class="field"><span>Drive to the airport (min)${st.homePlace ? ' if traffic can’t be checked' : ''}</span><input data-flight-setting="driveMinutes" type="number" min="0" max="240" value="${st.driveMinutes}" /></label>
     <label class="field"><span>At the airport before takeoff (min)</span><input data-flight-setting="airportMinutes" type="number" min="20" max="240" value="${st.airportMinutes}" /></label>
     <label class="field"><span>Monthly lookup cap</span><input data-flight-setting="cap" type="number" min="50" max="3000" step="50" value="${st.cap}" /></label>
   </div>`;
   // Other airports, each with where you leave from (Mom & Dad’s for DCA).
   const places = st.places || [];
-  const placeList = places.length ? `<ul class="flight-place-list">${places.map(p => `<li><span><strong>${esc(p.airport)}</strong>${p.name ? ` from ${esc(p.name)}` : ''} <small>${p.driveMinutes} min drive + ${p.airportMinutes ?? st.airportMinutes} min at the airport</small></span><button type="button" class="btn" data-flight-place-remove="${esc(p.airport)}" aria-label="Remove ${esc(p.airport)}">✕</button></li>`).join('')}</ul>` : '';
+  const placeList = places.length ? `<ul class="flight-place-list">${places.map(p => `<li><span><strong>${esc(p.airport)}</strong>${p.name || p.address ? ` from ${esc(p.name || p.address)}` : ''} <small>${p.placeId ? `${p.address && p.name ? `${esc(p.address)} · ` : ''}drive with traffic${p.driveMinutes != null ? ` (else ${p.driveMinutes} min)` : ''}` : `${p.driveMinutes} min drive`} + ${p.airportMinutes ?? st.airportMinutes} min at the airport</small></span><button type="button" class="btn" data-flight-place-remove="${esc(p.airport)}" aria-label="Remove ${esc(p.airport)}">✕</button></li>`).join('')}</ul>` : '';
   const placesPart = `<div class="flight-places"><h3>Other airports you fly from</h3>
-    <p class="tiny muted">For trips that start somewhere else, like Mom & Dad’s near DCA: flights from these airports get their leave-by time from this drive. Any one flight can have its own too: tap Change under Leave by on Today.</p>
+    <p class="tiny muted">For trips that start somewhere else, like Mom & Dad’s near DCA: flights from these airports get their leave-by time from this place. Pick its address and the drive is worked out with traffic for each flight’s day and time. Any one flight can have its own too: tap Change under Leave by on Today.</p>
     ${placeList}${places.length < MAX_PLACES ? `<form class="flight-fields flight-place-form" data-flight-place-form>
+      ${addressBoxHTML({ key:'flight-place', label:'Leaving from', placeholder:'Search an address or place' })}
       <label class="field"><span>Airport</span><input data-place="airport" maxlength="3" autocapitalize="characters" placeholder="DCA" required /></label>
-      <label class="field"><span>Leaving from</span><input data-place="name" maxlength="40" placeholder="Mom & Dad’s" /></label>
-      <label class="field"><span>Drive to the airport (min)</span><input data-place="driveMinutes" type="number" inputmode="numeric" min="0" max="480" required /></label>
+      <label class="field"><span>Call it</span><input data-place="name" maxlength="40" placeholder="Mom & Dad’s" /></label>
+      <label class="field"><span>Drive to the airport (min)</span><input data-place="driveMinutes" type="number" inputmode="numeric" min="0" max="480" placeholder="Auto with an address" /></label>
       <label class="field"><span>At the airport before takeoff (min)</span><input data-place="airportMinutes" type="number" inputmode="numeric" min="20" max="240" placeholder="${st.airportMinutes}" /></label>
       <div class="flight-place-add"><button type="submit" class="btn">Add airport</button></div>
     </form>` : ''}</div>`;
-  if (preview) return `<p class="tiny muted">In the household app, the FlightAware key goes here. This preview shows sample flights on Today.</p>${fields}${placesPart}`;
+  if (preview) return `<p class="tiny muted">In the household app, the FlightAware key goes here. This preview shows sample flights on Today.</p>${fields}${mapsLine}${placesPart}`;
   if (!s?.configured) return `<ol class="flight-steps"><li>Make a free <b>Personal</b> account at <a href="https://www.flightaware.com/aeroapi/portal/" target="_blank" rel="noopener">flightaware.com/aeroapi</a> (no monthly fee; the first $5 of lookups each month are free).</li><li>In the AeroAPI portal, open <b>API Keys</b> and copy your key.</li><li>Paste it here. It’s stored encrypted, for the whole household.</li></ol>
     <form class="connection-form" data-flight-key-form><label class="field"><span>AeroAPI key</span><input data-flight-key type="password" autocomplete="off" spellcheck="false" placeholder="Paste the key" /></label><button class="btn btn-primary" type="submit">Save key</button></form>`;
   const used = s.usage?.calls || 0, cap = s.usage?.cap || st.cap;
   return `<p><span class="status-badge connected">✓ FlightAware connected</span>${s.keyAddedAt ? ` <small class="muted">since ${esc(new Date(s.keyAddedAt).toLocaleDateString([], { month:'short', day:'numeric' }))}</small>` : ''}</p>
     <p class="tiny">Lookups this month: <b>${used}</b> of ${cap}${tracked ? ` · tracking ${tracked} flight${tracked === 1 ? '' : 's'}` : ''}</p><div class="flight-meter" role="presentation"><i style="width:${Math.min(100, Math.round(used / cap * 100))}%"></i></div>
-    ${fields}<div class="connection-actions"><button type="button" class="btn btn-primary" data-flight-save>Save</button><button type="button" class="btn btn-danger" data-flight-forget>Remove key</button></div>
+    ${fields}${mapsLine}<div class="connection-actions"><button type="button" class="btn btn-primary" data-flight-save>Save</button><button type="button" class="btn btn-danger" data-flight-forget>Remove key</button></div>
     <p class="tiny muted">Each check is one FlightAware lookup (two in the last five hours, for the plane coming in). Checks get closer together as departure nears: twice a day two days out, every 15 minutes in the last two hours.</p>
     ${placesPart}`;
 }
@@ -153,7 +175,7 @@ export function flightSettingsHTML(s, { demo:preview = false, tracked = 0 } = {}
 export function detailsFlightHTML(found, tracked, settings = FLIGHT_SETTINGS, now = new Date()) {
   return found.slice(0, 2).map(f => {
     const record = tracked.find(r => r.ident === f.ident && r.date === f.date);
-    const leave = record?.status && flightPhase(record.status) === 'scheduled' ? leaveBy(record.status, settings, record.leaveFrom) : null;
+    const leave = record?.status && flightPhase(record.status) === 'scheduled' ? leaveBy(record.status, settings, record.leaveFrom, record.route) : null;
     const leaveLine = leave && Date.parse(leave.at) > +now - HOUR ? ` · leave by ${esc(at(leave.at, record.status.origin?.tz))}${leave.from ? ` from ${esc(leave.from)}` : ''}` : '';
     if (record) return `<div class="details-flight-row"><span>✈️ <strong>${esc(flightLabel(f.ident))}</strong> · ${esc(record.status ? flightHeadline(record.status) : problemText(record))}${leaveLine}${record.call && RISK_LABEL[record.call.risk] && record.call.risk !== 'final' ? ` · ${esc(RISK_LABEL[record.call.risk])}` : ''}</span><button type="button" class="text-link" data-flight-show="${esc(record.id)}">Show on Today →</button></div>`;
     return `<div class="details-flight-row"><span>✈️ <strong>${esc(flightLabel(f.ident))}</strong> on ${esc(dateLabel(f.date))}</span><button type="button" class="btn" data-flight-track-detail="${esc(`${f.ident}-${f.date}`)}">Track this flight</button></div>`;
@@ -182,8 +204,57 @@ export function sampleFlights(now = new Date()) {
   ];
 }
 
+// Preview stand-ins for Google Maps: a few places to find, and a made-up drive that's longer
+// at rush hour and in the busy holiday weeks (the real one comes from the server).
+const DEMO_PLACES = [
+  { placeId:'demo-hyatt-jax', name:'Hyatt Regency Jacksonville Riverfront', detail:'East Coast Drive, Jacksonville, FL, USA' },
+  { placeId:'demo-jax-beach', name:'Jacksonville Beach Pier', detail:'1st Street North, Jacksonville Beach, FL, USA' },
+  { placeId:'demo-omni-dc', name:'Omni Shoreham Hotel', detail:'Calvert Street Northwest, Washington, DC, USA' },
+  { placeId:'demo-union-stn', name:'Union Station', detail:'Massachusetts Avenue Northeast, Washington, DC, USA' },
+  { placeId:'demo-carytown', name:'Carytown', detail:'West Cary Street, Richmond, VA, USA' }
+].map(p => ({ ...p, address:`${p.name}, ${p.detail}` }));
+export const DEMO_HOME = { name:'', placeId:'demo-home-fan', address:'Monument Avenue, Richmond, VA, USA' };
+export function demoSearch(query) {
+  const words = String(query).toLowerCase().split(/\s+/).filter(Boolean);
+  const hits = DEMO_PLACES.filter(p => words.every(w => p.address.toLowerCase().includes(w)));
+  if (hits.length) return hits;
+  const name = String(query).trim().slice(0, 60), slug = name.toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 30);
+  return [{ placeId:`demo-${slug}-ric`, name, detail:'Richmond, VA, USA', address:`${name}, Richmond, VA, USA` }, { placeId:`demo-${slug}-dc`, name, detail:'Arlington, VA, USA', address:`${name}, Arlington, VA, USA` }];
+}
+export function demoRoute(record, settings, now = new Date()) {
+  const plan = routePlan(record, settings, now, { force:true }); if (!plan) return record;
+  const seed = [...plan.placeId].reduce((n, c) => (n * 31 + c.charCodeAt(0)) % 997, 7), typical = 16 + seed % 28;
+  const local = new Date(plan.departAt), hour = local.getHours(), weekday = local.getDay() % 6 !== 0;
+  const minutes = Math.round(typical * (weekday && ((hour >= 7 && hour < 9) || (hour >= 16 && hour < 18)) ? 1.45 : weekday ? 1.15 : 1.05) * (plan.busy ? 1.25 : 1));
+  const departAt = new Date(plan.base - (plan.airportMinutes + minutes) * 60000).toISOString();
+  return { ...record, route:{ key:plan.key, minutes, typical, miles:Math.round(typical * 0.6 * 10) / 10, departAt, busy:busyTravel(Date.parse(departAt), record.status?.origin?.tz), live:plan.live, model:plan.model, checkedAt:now.toISOString(), count:1 }, routeProblem:null };
+}
+
 // ---------- Wiring ----------
 function trackedOnly(list) { return list.filter(r => !r.id.endsWith('-sample')); }
+// The places the address search offers before Google's: home, saved airports, other flights'.
+function savedPlaces() {
+  const st = { ...FLIGHT_SETTINGS, ...(status.settings || {}) }, seen = new Set(), out = [];
+  const add = (placeId, address, name, detail) => { if (placeId && !seen.has(placeId)) { seen.add(placeId); out.push({ placeId, address:address || name, name:name || address, detail }); } };
+  if (st.homePlace?.placeId) add(st.homePlace.placeId, st.homePlace.address, 'Home', st.homePlace.address);
+  for (const p of st.places || []) add(p.placeId, p.address, p.name || p.address, `${p.address || ''} · for ${p.airport}`);
+  for (const r of records) add(r.leaveFrom?.placeId, r.leaveFrom?.address, r.leaveFrom?.name || r.leaveFrom?.address, r.leaveFrom?.address);
+  return out;
+}
+async function searchPlaces(query, session) {
+  if (demo) return demoSearch(query);
+  try { return (await call({ action:'placeSearch', query, session })).data?.suggestions || []; }
+  catch (error) { throw new Error(message(error)); }
+}
+// A pick fills "Call it" (unless you've typed your own) and turns the minutes box into a fallback.
+function fillFromPick(form, detail, nameSelector, driveSelector) {
+  const name = form?.querySelector(nameSelector), drive = form?.querySelector(driveSelector);
+  if (name && (!name.value.trim() || name.value === name.dataset.auto)) { name.value = (detail.name || '').slice(0, 40); name.dataset.auto = name.value; }
+  if (drive && !drive.dataset.typed) drive.value = '';   // minutes left from before were for somewhere else
+  drive?.setAttribute('placeholder', 'Auto');
+}
+// Minutes typed by hand stay when an address is picked.
+const markTyped = event => { if (event.target.matches?.('[data-from-drive],[data-place="driveMinutes"]')) event.target.dataset.typed = '1'; };
 function render() {
   const now = new Date(), up = upcomingFlights(trackedOnly(records), now);
   const spotted = spottedFlights(getEvents(), { now, tracked:records, dismissed:readList(DISMISSED) });
@@ -239,24 +310,48 @@ function savePlaces(places, done) {
   if (demo) { status = { ...status, settings:{ ...status.settings, places } }; render(); done?.(); return; }
   run('places', () => call({ action:'settings', settings:{ places } }), result => { status = result.data; done?.(); });
 }
+// Home's address (null clears it). Saved as soon as it's picked; flights from home then get their drive with traffic.
+function saveHome(spot) {
+  const done = () => { document.activeElement?.blur(); render(); showNotice(spot ? `Home address saved: drives from home now use traffic${demo ? ' (preview)' : ''}.` : `Home address cleared${demo ? ' (preview)' : ''}.`); };
+  if (demo) { status = { ...status, settings:{ ...status.settings, homePlace:spot ? { name:'', ...spot } : null } }; records = records.map(r => demoRoute(r, status.settings)); done(); return; }
+  run('home', () => call({ action:'settings', settings:{ homePlace:spot } }), result => { status = result.data; done(); });
+}
 // Where you leave from for one flight (null: back to the usual).
 function saveLeaveFrom(id, leaveFrom, remember = false) {
   const finish = (record, next) => { records = records.map(r => r.id === id ? record : r); if (next) status = next; editing = null; document.activeElement?.blur(); };
+  // "Saved for this flight. 48 min drive with Fri 3:10 PM traffic."
+  const said = (base, record) => { const leave = record?.status ? leaveBy(record.status, status.settings, record.leaveFrom, record.route) : null; return leave?.traffic ? `${base} ${leave.drive} min drive ${trafficText(leave.traffic, record.status.origin?.tz)}.` : base; };
   if (demo) {
     const record = records.find(r => r.id === id), code = record?.status?.origin?.code, places = status.settings.places || [];
-    if (remember && leaveFrom && code && code !== status.settings.homeAirport) { finish({ ...record, leaveFrom:null }, { ...status, settings:{ ...status.settings, places:[...places.filter(p => p.airport !== code), { airport:code, ...leaveFrom }] } }); showNotice(`Saved for every flight from ${code} (preview).`); }
-    else { finish({ ...record, leaveFrom }); showNotice(leaveFrom ? 'Saved (preview).' : 'Back to the usual (preview).'); }
+    if (remember && leaveFrom && code && code !== status.settings.homeAirport) finish({ ...record, leaveFrom:null }, { ...status, settings:{ ...status.settings, places:[...places.filter(p => p.airport !== code), { airport:code, ...leaveFrom }] } });
+    else finish({ ...record, leaveFrom });
+    records = records.map(r => demoRoute(r, status.settings));
+    const now = records.find(r => r.id === id);
+    showNotice(said(!leaveFrom ? 'Back to the usual (preview).' : remember ? `Saved for every flight from ${code} (preview).` : 'Saved (preview).', now));
     render(); return;
   }
   run(id, () => call({ action:'leaveFrom', id, leaveFrom, remember }), result => {
     if (result?.data?.flight) finish(result.data.flight, result.data.status);
-    showNotice(!leaveFrom ? 'Back to the usual drive.' : remember ? 'Saved for every flight from that airport.' : 'Saved for this flight.');
+    const base = !leaveFrom ? 'Back to the usual drive.' : remember ? 'Saved for every flight from that airport.' : 'Saved for this flight.';
+    showNotice(result?.data?.routeMessage ? `${base} The drive couldn’t be worked out: ${result.data.routeMessage}` : said(base, result?.data?.flight));
   });
 }
 export function initFlights(app, { demo:preview = false, store = null, getEvents:events = () => [] } = {}) {
   demo = preview; getEvents = events;
   call = !demo && app ? httpsCallable(getFunctions(app, config.functionsRegion), 'flights', { timeout:90000 }) : null;
-  if (demo) { records = sampleFlights(); status = { configured:true, settings:{ ...FLIGHT_SETTINGS, places:[{ airport:'DCA', name:'Mom & Dad’s', driveMinutes:35, airportMinutes:120 }] }, usage:{ calls:37, cap:400 } }; }
+  if (demo) {
+    status = { configured:true, settings:{ ...FLIGHT_SETTINGS, homePlace:DEMO_HOME, places:[{ airport:'DCA', name:'Mom & Dad’s', driveMinutes:35, airportMinutes:120, placeId:'demo-arlington', address:'North Kenmore Street, Arlington, VA, USA' }] },
+      usage:{ calls:37, cap:400 }, maps:{ calls:23, cap:MAPS_CAP, problem:null } };
+    records = sampleFlights().map(r => demoRoute(r, status.settings));
+  }
+  // The address boxes (a flight's "Leaving from", Settings → Flights).
+  for (const root of [$('flightsPanel'), $('flightSettingsPanel')]) { wireAddressBoxes(root, { search:searchPlaces, saved:savedPlaces }); root?.addEventListener('input', markTyped); }
+  $('flightsPanel')?.addEventListener('address-picked', event => fillFromPick(event.target.closest('[data-flight-from-form]'), event.detail, '[data-from-name]', '[data-from-drive]'));
+  $('flightsPanel')?.addEventListener('address-cleared', event => event.target.closest('[data-flight-from-form]')?.querySelector('[data-from-drive]')?.setAttribute('placeholder', ''));
+  $('flightSettingsPanel')?.addEventListener('address-picked', event => {
+    if (event.target.closest('.flight-home-address')) saveHome({ placeId:event.detail.placeId, address:event.detail.address });
+    else fillFromPick(event.target.closest('[data-flight-place-form]'), event.detail, '[data-place="name"]', '[data-place="driveMinutes"]');
+  });
   store?.subscribe(list => { if (list) { records = list; render(); } });
   // A flight's "Leaving from" form: open (by showing it, not redrawing), save, back to the usual.
   $('flightsPanel')?.addEventListener('click', event => {
@@ -267,16 +362,20 @@ export function initFlights(app, { demo:preview = false, store = null, getEvents
     if (open) {
       editing = form?.hidden === false ? null : id;
       for (const other of event.currentTarget.querySelectorAll('[data-flight-from-form]')) other.hidden = other !== form || editing !== id;
-      if (editing === id) form?.querySelector('[data-from-drive]')?.focus({ preventScroll:true });
+      if (editing === id) form?.querySelector('[data-address-query]')?.focus({ preventScroll:true });
     }
     else if (cancel) { editing = null; if (form) form.hidden = true; }
     else saveLeaveFrom(id, null);
   });
   $('flightsPanel')?.addEventListener('submit', event => {
     const form = event.target.closest('[data-flight-from-form]'); if (!form) return; event.preventDefault();
-    const drive = minutesIn(form.querySelector('[data-from-drive]'));
-    if (drive == null) { showNotice('How long is the drive to the airport?'); return; }
-    saveLeaveFrom(form.dataset.flightFromForm, { name:form.querySelector('[data-from-name]')?.value.trim().slice(0, 40) || '', driveMinutes:drive, airportMinutes:minutesIn(form.querySelector('[data-from-airport]')) },
+    const box = form.querySelector('[data-address-box]'), spot = addressValue(box), drive = minutesIn(form.querySelector('[data-from-drive]'));
+    let name = form.querySelector('[data-from-name]')?.value.trim().slice(0, 40) || '';
+    if (!spot) {
+      if (!name) name = addressQuery(box).slice(0, 40);   // typed but not picked: it's just a name
+      if (drive == null) { showNotice('Pick the address from the list, or type how long the drive is.'); return; }
+    }
+    saveLeaveFrom(form.dataset.flightFromForm, { name, driveMinutes:drive, airportMinutes:minutesIn(form.querySelector('[data-from-airport]')), ...(spot || {}) },
       !!form.querySelector('[data-from-remember]')?.checked);
   });
   $('flightsPanel')?.addEventListener('click', event => {
@@ -299,11 +398,12 @@ export function initFlights(app, { demo:preview = false, store = null, getEvents
     if (placeForm) {
       event.preventDefault();
       const read = name => placeForm.querySelector(`[data-place="${name}"]`), airport = String(read('airport')?.value || '').trim().toUpperCase(), drive = minutesIn(read('driveMinutes'));
-      const st = { ...FLIGHT_SETTINGS, ...(status.settings || {}) };
+      const st = { ...FLIGHT_SETTINGS, ...(status.settings || {}) }, box = placeForm.querySelector('[data-address-box]'), spot = addressValue(box);
       if (!/^[A-Z]{3}$/.test(airport)) { showNotice('Use the three-letter airport code, like DCA.'); return; }
       if (airport === st.homeAirport) { showNotice(`${airport} is your home airport: set its drive above.`); return; }
-      if (drive == null) { showNotice('How long is the drive to the airport?'); return; }
-      const place = { airport, name:String(read('name')?.value || '').trim().slice(0, 40), driveMinutes:drive, airportMinutes:minutesIn(read('airportMinutes')) };
+      if (!spot && drive == null) { showNotice('Pick the address from the list, or type how long the drive is.'); return; }
+      const place = { airport, name:String(read('name')?.value || '').trim().slice(0, 40) || (spot ? '' : addressQuery(box).slice(0, 40)), driveMinutes:drive, airportMinutes:minutesIn(read('airportMinutes')), ...(spot || {}) };
+      if (demo) { status = { ...status, settings:{ ...st, places:[...(st.places || []).filter(p => p.airport !== airport), place] } }; records = records.map(r => demoRoute(r, status.settings)); document.activeElement?.blur(); render(); showNotice(`Saved ${airport} (preview).`); return; }
       savePlaces([...(st.places || []).filter(p => p.airport !== airport), place], () => { document.activeElement?.blur(); render(); showNotice(`Saved ${airport}${place.name ? ` from ${place.name}` : ''}.`); });
       return;
     }
@@ -312,6 +412,7 @@ export function initFlights(app, { demo:preview = false, store = null, getEvents
     run('key', () => call({ action:'saveKey', key }), result => { status = result.data; input.value = ''; showNotice('FlightAware is connected ✈️'); });
   });
   settings?.addEventListener('click', event => {
+    if (event.target.closest('[data-flight-home-clear]')) { saveHome(null); return; }
     const drop = event.target.closest('[data-flight-place-remove]');
     if (drop) { const code = drop.dataset.flightPlaceRemove; savePlaces((status.settings?.places || []).filter(p => p.airport !== code), () => { document.activeElement?.blur(); render(); showNotice(`Removed ${code}.`); }); return; }
     if (event.target.closest('[data-flight-save]')) {

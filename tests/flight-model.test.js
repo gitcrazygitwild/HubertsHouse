@@ -111,7 +111,7 @@ test('one line for a flight, and when to leave for the airport', () => {
   assert.equal(m.flightHeadline(flight({ out:leg(Z(19), { actual:Z(19, 5) }), off:leg(Z(19, 15), { actual:Z(19, 20) }), in:leg(Z(20, 45), { estimated:Z(20, 50) }) })), 'In the air · lands 3:50 PM');
   assert.equal(m.flightHeadline(flight({ in:leg(Z(20, 45), { actual:Z(20, 30) }) })), 'Arrived 3:30 PM · 15 min early');
   assert.equal(m.flightHeadline(null), 'Waiting for FlightAware');
-  assert.deepEqual(m.leaveBy(flight()), { at:Z(17, 5), base:Z(19), drive:25, airport:90, adjusted:false, from:null, source:'home' });
+  assert.deepEqual(m.leaveBy(flight()), { at:Z(17, 5), base:Z(19), drive:25, airport:90, adjusted:false, from:null, source:'home', traffic:null });
   const moved = m.leaveBy(flight({ out:leg(Z(19), { estimated:Z(19, 40) }) }));
   assert.equal(moved.at, Z(17, 30), 'a 40-minute delay buys 25 minutes'); assert.equal(moved.adjusted, true);
   assert.equal(m.leaveBy(flight(), { homeAirport:'BOS' }), null, 'only from home');
@@ -216,4 +216,61 @@ test('flights spotted in the calendar: title and place first, notes only when th
     ev('t5', 'Old trip UA 9', '2026-12-01T08:00:00-05:00'), ev('t6', 'Lunch', '2026-12-08T12:00:00-05:00'), ev('t7', 'UA 567', '2026-12-09T09:00:00-05:00')];
   const found = spottedFlights(events, { now, tracked:[{ ident:'AA2231', date:'2026-12-17' }], dismissed:['UA567-2026-12-09'] });
   assert.deepEqual(found.map(f => f.key), ['AA1234-2026-12-11'], 'not tracked ones, waved-off ones, past ones, or ones more than 60 days out');
+});
+
+test('the busiest travel weeks of the year, in the airport’s own time zone', () => {
+  const at = (iso, tz = 'America/New_York') => m.busyTravel(Date.parse(iso), tz);
+  assert.equal(at('2026-11-24T15:00:00Z'), 'Thanksgiving week', 'the Tuesday before (Thanksgiving is Nov 26)');
+  assert.equal(at('2026-11-30T15:00:00Z'), 'Thanksgiving week', 'the Monday after');
+  assert.equal(at('2026-12-01T15:00:00Z'), null);
+  assert.equal(at('2026-11-24T03:00:00Z'), null, 'still Monday night in New York');
+  assert.equal(at('2026-12-19T15:00:00Z'), 'the holidays'); assert.equal(at('2027-01-03T15:00:00Z'), 'the holidays'); assert.equal(at('2027-01-04T15:00:00Z'), null);
+  assert.equal(at('2027-05-28T15:00:00Z'), 'Memorial Day weekend', 'Friday before May 31'); assert.equal(at('2027-05-27T15:00:00Z'), null);
+  assert.equal(at('2026-09-05T15:00:00Z'), 'Labor Day weekend'); assert.equal(at('2026-07-03T15:00:00Z'), 'the Fourth of July');
+  assert.equal(at('2026-03-10T15:00:00Z'), null);
+});
+
+test('leaving from an address: the drive with traffic wins, the typed minutes are the fallback', () => {
+  const home = { placeId:'ChIJhome000001', address:'Monument Ave, Richmond, VA' }, settings = { homePlace:{ name:'', ...home } };
+  const route = { key:'ChIJhome000001>RIC', minutes:38, typical:24, departAt:Z(16, 52), busy:null, live:false, checkedAt:Z(9) };
+  assert.equal(m.routeKey(home.placeId, 'RIC'), route.key);
+  const withTraffic = m.leaveBy(flight(), settings, null, route);
+  assert.deepEqual([withTraffic.at, withTraffic.drive, withTraffic.traffic], [Z(16, 52), 38, { at:Z(16, 52), busy:null, live:false, typical:24 }]);
+  assert.equal(m.leaveText(withTraffic, 'America/New_York'), '38 min drive with Sun 11:52 AM traffic + 90 min at the airport');
+  assert.equal(m.leaveText({ ...withTraffic, traffic:{ ...withTraffic.traffic, busy:'the holidays' } }, 'America/New_York'), '38 min drive with Sun 11:52 AM traffic (cautious for the holidays) + 90 min at the airport');
+  assert.equal(m.leaveText({ ...withTraffic, from:'Mom & Dad’s', traffic:{ live:true } }), '38 min drive from Mom & Dad’s with today’s traffic + 90 min at the airport');
+  assert.equal(m.leaveBy(flight(), settings, null, { ...route, key:'ChIJother0001>RIC' }).drive, 25, 'a drive from somewhere else doesn’t count');
+  assert.equal(m.leaveBy(flight(), settings).traffic, null);
+  // A saved airport with only an address: no leave-by until the drive is worked out.
+  const DCA = { code:'DCA', icao:'KDCA', faa:'DCA', tz:'America/New_York', city:'Washington', name:'Reagan National' };
+  const places = [{ airport:'DCA', name:'Mom & Dad’s', driveMinutes:null, airportMinutes:120, placeId:'ChIJmomdad0001', address:'Arlington, VA' }];
+  assert.equal(m.leaveBy(flight({ origin:DCA }), { places }), null);
+  assert.equal(m.departurePlace('DCA', { places }).placeId, 'ChIJmomdad0001');
+  assert.equal(m.leaveBy(flight({ origin:DCA }), { places }, null, { ...route, key:'ChIJmomdad0001>DCA', minutes:41 }).at, Z(16, 19));
+  // One flight's own address.
+  const own = { name:'the hotel', placeId:'ChIJhotel00001', address:'Downtown', driveMinutes:20, airportMinutes:null };
+  assert.equal(m.leaveBy(flight(), settings, own).drive, 20, 'typed minutes until the drive is worked out');
+  assert.equal(m.leaveBy(flight(), settings, own, { ...route, key:'ChIJhotel00001>RIC', minutes:33 }).drive, 33);
+});
+
+test('when to ask Google Maps for a flight’s drive again', () => {
+  const settings = { homePlace:{ name:'', placeId:'ChIJhome000001', address:'Richmond' } }, at = (h, min = 0) => new Date(Z(h, min));
+  assert.equal(m.routePlan({ status:flight() }, {}, at(9)), null, 'no address, nothing to ask');
+  const first = m.routePlan({ status:flight() }, settings, at(9));
+  assert.deepEqual([first.key, new Date(first.departAt).toISOString(), first.live, first.model, first.busy, first.count, first.airport.code], ['ChIJhome000001>RIC', Z(17, 5), false, 'BEST_GUESS', null, 1, 'RIC']);
+  const route = { key:first.key, minutes:38, departAt:Z(16, 52), live:false, checkedAt:Z(9), count:1 };
+  assert.equal(m.routePlan({ status:flight(), route }, settings, at(10)), null, 'already worked out for this leave time');
+  const late = flight({ out:leg(Z(19), { estimated:Z(20, 10) }) });
+  assert.ok(m.routePlan({ status:late, route }, settings, at(10)), 'the leave-by moved an hour: ask again');
+  const live = m.routePlan({ status:flight(), route }, settings, at(14));
+  assert.equal(live.live, true, 'in the last three hours: today’s traffic');
+  assert.equal(m.routePlan({ status:flight(), route:{ ...route, live:true, checkedAt:Z(13, 40) } }, settings, at(14)), null, 'checked 20 minutes ago');
+  assert.ok(m.routePlan({ status:flight(), route:{ ...route, live:true, checkedAt:Z(13, 10) } }, settings, at(14)));
+  assert.equal(m.routePlan({ status:flight(), route }, settings, at(16, 50)), null, 'time to go already');
+  assert.equal(m.routePlan({ status:flight(), routeProblemAt:Z(8, 30) }, settings, at(9)), null, 'a problem waits two hours');
+  assert.ok(m.routePlan({ status:flight(), routeProblemAt:Z(8, 30) }, settings, at(9), { force:true }), '…unless asked');
+  assert.equal(m.routePlan({ status:flight(), route:{ ...route, departAt:Z(12), count:12 } }, settings, at(9)), null, 'at most a dozen asks a flight');
+  const holiday = flight({ out:leg(Z(19, 0, 22)) });
+  assert.equal(m.routePlan({ status:holiday }, settings, at(9)).model, 'PESSIMISTIC');
+  assert.equal(m.routePlan({ status:{ ...flight(), cancelled:true } }, settings, at(9)), null);
 });
