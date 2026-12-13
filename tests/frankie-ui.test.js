@@ -48,5 +48,32 @@ test('Frankie page survives the empty state and renders once a snapshot arrives'
   w.renderFrankie({ snapshot:null, timezone, connected:false });
   w.renderFrankie({ snapshot, timezone, connected:true });
   assert.ok(doc.querySelector('#frankieBottles svg .mark-bottle'));
+  // The 24-hour ring: tap a piece to see it in the middle, tap again to go back; arrow keys go round.
+  const ring = doc.getElementById('frankieRing'), main = ring.querySelector('[data-ring-main]'), detail = ring.querySelector('[data-ring-detail]');
+  const hits = [...ring.querySelectorAll('.ring-hit')], tap = el => { el.dispatchEvent(new w.Event('pointerdown', { bubbles:true })); el.dispatchEvent(new w.MouseEvent('click', { bubbles:true })); };
+  assert.ok(hits.some(h => h.classList.contains('is-sleep')) && hits.some(h => h.classList.contains('is-awake')) && hits.some(h => h.classList.contains('is-bottle')));
+  assert.equal(hits.filter(h => h.getAttribute('tabindex') === '0').length, 1);
+  const nap = hits.find(h => h.getAttribute('data-ring-kind') === 'nap');
+  tap(nap);
+  assert.equal(main.hidden, true); assert.equal(detail.hidden, false); assert.equal(nap.getAttribute('aria-pressed'), 'true');
+  assert.equal(detail.querySelector('small').textContent, nap.getAttribute('data-ring-title')); assert.match(detail.querySelector('strong').textContent, /^\d+h \d\dm$|^\d+m$/);
+  assert.equal(nap.getAttribute('tabindex'), '0'); assert.equal(detail.getAttribute('data-kind'), 'nap');
+  // It stays picked when the ring redraws (a new bottle arrives).
+  w.renderFrankie({ snapshot:{ ...snapshot, bottles:[...bottles, { start:new Date(Date.now() - 60000).toISOString(), amount:2, units:'oz' }] }, timezone, connected:true });
+  assert.equal(ring.querySelector('[data-ring-detail]').hidden, false); assert.equal(ring.querySelector('.ring-hit.is-picked')?.getAttribute('data-ring-id'), nap.getAttribute('data-ring-id'));
+  const picked = ring.querySelector('.ring-hit.is-picked'); tap(picked);
+  assert.equal(ring.querySelector('[data-ring-main]').hidden, false, 'tapping it again shows her status');
+  // Keyboard: arrows move to the next piece in time; Esc goes back.
+  const order = [...ring.querySelectorAll('.ring-hit')].sort((a, b) => a.getAttribute('data-ring-order') - b.getAttribute('data-ring-order'));
+  order[0].dispatchEvent(new w.KeyboardEvent('keydown', { key:'ArrowRight', bubbles:true }));
+  assert.equal(ring.dataset.ringPick, order[1].getAttribute('data-ring-id'));
+  order[1].dispatchEvent(new w.KeyboardEvent('keydown', { key:'ArrowLeft', bubbles:true }));
+  order[0].dispatchEvent(new w.KeyboardEvent('keydown', { key:'ArrowLeft', bubbles:true }));
+  assert.equal(ring.dataset.ringPick, order.at(-1).getAttribute('data-ring-id'), 'it goes round');
+  order.at(-1).dispatchEvent(new w.KeyboardEvent('keydown', { key:'Escape', bubbles:true }));
+  assert.equal(ring.dataset.ringPick, ''); assert.equal(ring.querySelector('[data-ring-detail]').hidden, true);
+  // Tapping the middle also goes back.
+  tap(order[2]); ring.querySelector('svg').dispatchEvent(new w.MouseEvent('click', { bubbles:true }));
+  assert.equal(ring.dataset.ringPick, '');
   assert.deepEqual(errors, []);
 });

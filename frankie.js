@@ -10,7 +10,7 @@ import { bottlePace } from './bottle-pace.js';
 import { CHALLENGES, MACK_EXCUSE, scoreMornings, scoreBottles, scorePumps, morningPicks, bottlePicks, pumpPicks, currentBedtime, nightsFrom, scoreNapNight, napNightPicks } from './cat-challenges.js';
 import { frankieAwards } from './awards.js';
 import { scoreHat } from './mack-hat.js';
-import { dayRing, dayRingHTML } from './day-ring.js';
+import { dayRing, dayRingHTML, pickRing, wireRing } from './day-ring.js';
 import { hm, oz, clock, dayLabel, sleepChart, bottleChart, pumpChart, timeline, legend, table } from './frankie-charts.js';
 import { catsConsensus } from './baby-model.js';
 import { weekStory } from './week-story.js';
@@ -204,7 +204,9 @@ function drawRing() {
   const ring = dayRing({ ...ringArgs, now, next:nextCall && !timer?.active ? { at:nextCall.target, label:nextCall.kind === 'bedtime' ? 'bedtime' : 'next nap' } : null });
   const status = timer?.active ? ago(timer.start, now) : last ? ago(last.end, now) : '—';
   const since = timer?.active ? `since ${clock(timer.start, timezone)}` : last ? `since ${clock(last.end, timezone)}` : '';
-  renderHTML(el, dayRingHTML(ring, { timezone, now, status, since }));
+  // Keep a tapped piece (and keyboard focus) when the clock moves on and the ring redraws.
+  const focused = el.contains(document.activeElement);
+  if (renderHTML(el, dayRingHTML(ring, { timezone, now, status, since }))) pickRing(el, el.dataset.ringPick, { focus:focused && !!el.dataset.ringPick });
   if ($('frankieRingCard')) $('frankieRingCard').hidden = false;
 }
 export function renderFrankie({ snapshot, timezone, predictions = [], demo = false, connected = false, wakeAt = null }) {
@@ -332,6 +334,7 @@ function initCalls() {
 }
 export function initFrankie(rerender) {
   initCalls();
+  wireRing($('frankieRing'));
   window.addEventListener('hh:baby', event => { const call = event.detail ? catsConsensus(event.detail) : null; if ((call?.target || null) !== (nextCall?.target || null)) { nextCall = call; drawRing(); } });
   $('frankieShare')?.addEventListener('click', event => shareDay(event.currentTarget));
   // Frankie's week as story cards (week-story.js, story-view.js).
