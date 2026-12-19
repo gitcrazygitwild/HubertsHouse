@@ -1231,10 +1231,12 @@ test('Flights in preview: the Today card, Now & Next, quick add, an event’s de
   assert.deepEqual(errors,[]);
 });
 
+// The preview's flights are a few days from today, so from Dec 19 to Jan 3 (and the other busy
+// weeks) the drive line adds “(cautious for the holidays)”: the patterns below allow it.
 test('Flights: leaving from somewhere other than home, for one flight or a saved airport', async t => {
   const {dom,w,doc,errors}=await fixture(); t.after(() => dom.window.close());
   const panel=doc.getElementById('flightsPanel'), card=() => panel.querySelector('[data-flight^="aa1234-"]'), form=() => card().querySelector('[data-flight-from-form]');
-  assert.match(card().querySelector('.flight-leave').textContent,/\d+ min drive with today’s traffic \+ 90 min at the airport/,'the preview’s home has an address: the drive uses traffic');
+  assert.match(card().querySelector('.flight-leave').textContent,/\d+ min drive with today’s traffic(?: \(cautious for [^)]+\))? \+ 90 min at the airport/,'the preview’s home has an address: the drive uses traffic');
   assert.equal(form().hidden,true,'the form waits until asked');
   card().querySelector('[data-flight-from-edit]').click();
   const query=() => form().querySelector('[data-address-query]');
@@ -1252,7 +1254,7 @@ test('Flights: leaving from somewhere other than home, for one flight or a saved
   assert.match(doc.querySelector('.nn-flight, .nn-flight-warn').textContent,/leave by/,'Now & Next uses it too');
   card().querySelector('[data-flight-from-edit]').click();
   const back=card().querySelector('[data-flight-from-reset]'); assert.equal(back.textContent,'Back to home'); back.click();
-  assert.match(card().querySelector('.flight-leave').textContent,/min drive with today’s traffic \+ 90 min at the airport/);
+  assert.match(card().querySelector('.flight-leave').textContent,/min drive with today’s traffic(?: \(cautious for [^)]+\))? \+ 90 min at the airport/);
   // Not listed by FlightAware yet: you can still say where you're starting from.
   assert.match(panel.textContent,/Leaving from the hotel/);
   // Settings → Flights → Other airports you fly from.
@@ -1285,8 +1287,8 @@ test('Flights: search an address, pick it, and the drive is worked out with traf
   assert.equal(form().querySelector('[data-from-name]').value,'Hyatt Regency Jacksonville Riverfront','Call it is filled in');
   assert.equal(form().querySelector('[data-from-drive]').placeholder,'Auto'); assert.equal(form().querySelector('[data-from-drive]').value,'','home’s minutes were for somewhere else');
   form().dispatchEvent(new w.Event('submit',{bubbles:true,cancelable:true}));
-  assert.match(card().querySelector('.flight-leave').textContent,/Leave by .*\d+ min drive from Hyatt Regency Jacksonville Riverfront with today’s traffic \+ 90 min at the airport/);
-  assert.match(doc.getElementById('notice').textContent,/Saved \(preview\)\. \d+ min drive with today’s traffic\./);
+  assert.match(card().querySelector('.flight-leave').textContent,/Leave by .*\d+ min drive from Hyatt Regency Jacksonville Riverfront with today’s traffic(?: \(cautious for [^)]+\))? \+ 90 min at the airport/);
+  assert.match(doc.getElementById('notice').textContent,/Saved \(preview\)\. \d+ min drive with today’s traffic(?: \(cautious for [^)]+\))?\./);
   assert.match(card().querySelector('.flight-more').textContent,/From Google Maps, checked/);
   // Saved places come first: an empty box lists them.
   card().querySelector('[data-flight-from-edit]').click();
