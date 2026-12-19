@@ -3,11 +3,14 @@
 //
 // - Settings (server-only, privateSleepSound/home): play automatically, the volume, and
 //   which speakers (none chosen = every speaker).
-// - Start: note each speaker's group and volume, put the chosen speakers in one group, set
-//   the volume, then load the stream (it fades in over 30 seconds by itself) and set the
-//   volume again, since a new session can change it. Sonos sometimes answers a moment
-//   late, or lists no speakers just then, so a start that hits that waits and tries again
-//   (twice, a few seconds apart) before giving up.
+// - Start: note each speaker's group and volume, put the chosen speakers in one group (unless
+//   they already are), wait until Sonos lists that group finished (it can answer before it is,
+//   and the group's ID changes when it's done), set the volume, then load the stream on the
+//   group as it is now (it fades in over 30 seconds by itself) and set the volume again,
+//   since a new session can change it. If Sonos says the group changed as Hush starts, it's
+//   found again and Hush starts there. A speaker that never joins is left out (Settings says
+//   so). Sonos sometimes answers a moment late, or lists no speakers just then, so a start
+//   that hits that waits and tries again (twice, a few seconds apart) before giving up.
 // - Volume: changing it in Settings while Hush plays turns the speakers to it right away.
 // - Stop: if Hush is still what's playing, turn it down in two steps, pause, and put the
 //   groups and volumes back. If someone has since played something else, leave it alone.
@@ -29,6 +32,10 @@ const enc = encodeURIComponent;
 const isId = value => typeof value === 'string' && /^[\w.:-]{1,64}$/.test(value);
 // A hiccup worth trying again: Sonos busy or late, speakers regrouped or not listed for a moment.
 export const RETRY_WAITS = [2000, 5000];
+// Sonos said the group we named is gone or changed (404/410, smart-home.js's 'aborted').
+const gone = error => error?.code === 'aborted';
+// How long to give Sonos to finish putting the speakers in one group (about 6 s in all).
+export const SETTLE_WAITS = [500, 1000, 1500, 3000];
 export const passing = error => ['unavailable', 'aborted', 'deadline-exceeded', 'resource-exhausted', 'internal'].includes(error?.code) || ['TypeError', 'AbortError', 'TimeoutError'].includes(error?.name);
 
 export function cleanSettings(input = {}) {
@@ -91,6 +98,23 @@ export function createSleepSound({ db, sonos, streamBase, connected = async () =
       if (!first || (!first.players.length && players.length)) first = found;
     }
     return first;
+  }
+  // The group our speakers are in now, as Sonos lists it. createGroup can answer with a group
+  // that isn't finished: an existing group it goes on adding the other speakers to, whose ID
+  // changes when that's done, and a session started on the old ID is dropped or refused. So
+  // look until one group holds every speaker (or give up and use the one holding the most,
+  // the lead speaker's on a tie). first: wait before the first look too.
+  async function settle(api, home, ids, lead, { first = 0 } = {}) {
+    const mine = g => g.playerIds?.filter(id => ids.includes(id)).length || 0;
+    let best = null;
+    for (const ms of [first, ...SETTLE_WAITS]) {
+      if (ms) await wait(ms);
+      const { groups = [] } = await api(`/households/${enc(home)}/groups`).catch(() => ({}));
+      const top = groups.filter(mine).sort((a, b) => mine(b) - mine(a) || b.playerIds.includes(lead) - a.playerIds.includes(lead))[0];
+      if (top && (!best || mine(top) >= mine(best))) best = top;
+      if (best && mine(best) === ids.length) return best;
+    }
+    return best;
   }
   // What our speakers are at, when they agree (players with a fixed volume don't count).
   async function agreedVolume(api, ids) {
@@ -177,16 +201,34 @@ export function createSleepSound({ db, sonos, streamBase, connected = async () =
         before = { groups:groups.filter(g => g.playerIds?.some(id => ids.includes(id))).map(g => ({ coordinatorId:g.coordinatorId, playerIds:g.playerIds.filter(id => ids.includes(id)) })), volumes:{} };
         await Promise.all(ids.map(async id => { const v = await api(`/players/${enc(id)}/playerVolume`).catch(() => null); if (Number.isFinite(v?.volume) && !v.fixed) before.volumes[id] = v.volume; }));
       }
-      const { group } = await api(`/households/${enc(home)}/groups/createGroup`, { method:'POST', body:{ playerIds:ids } });
+      // Already one group of just these speakers (say, left from last time)? Then don't regroup.
+      let group = groups.find(g => g.playerIds?.length === ids.length && ids.every(id => g.playerIds.includes(id))) || null;
+      if (!group) {
+        const made = await api(`/households/${enc(home)}/groups/createGroup`, { method:'POST', body:{ playerIds:ids } }).catch(error => { if (gone(error)) return {}; throw error; });
+        group = await settle(api, home, ids, made.group?.coordinatorId || ids[0]) || made.group || null;
+      }
       if (!group?.id) fail('unavailable', 'Sonos didn’t group the speakers. Try again.');
       await applyVolume(api, group.id, ids, settings.volume);
       const startedAt = now(), streamUrl = `${streamBase}/${streamPath(startedAt)}`;
-      const { sessionId } = await api(`/groups/${enc(group.id)}/playbackSession`, { method:'POST', body:APP });
-      if (!sessionId) fail('unavailable', 'Sonos didn’t start a session. Try again.');
-      await api(`/playbackSessions/${enc(sessionId)}/playbackSession/loadStreamUrl`, { method:'POST', body:{ streamUrl, playOnCompletion:true, stationMetadata:{ name:streamName } } });
+      // Sonos answers for a group that changed meanwhile with "gone" (404/410): find the
+      // group our speakers are in now and start it there instead.
+      for (let n = 0; ; n++) {
+        try {
+          const { sessionId } = await api(`/groups/${enc(group.id)}/playbackSession`, { method:'POST', body:APP });
+          if (!sessionId) fail('unavailable', 'Sonos didn’t start a session. Try again.');
+          await api(`/playbackSessions/${enc(sessionId)}/playbackSession/loadStreamUrl`, { method:'POST', body:{ streamUrl, playOnCompletion:true, stationMetadata:{ name:streamName } } });
+          break;
+        } catch (error) {
+          const fresh = n < 2 && gone(error) ? await settle(api, home, ids, group.coordinatorId, { first:SETTLE_WAITS[0] }) : null;
+          if (!fresh?.id) throw error;
+          group = fresh;
+        }
+      }
       const took = await applyVolume(api, group.id, ids, settings.volume);
+      const joined = ids.filter(id => group.playerIds?.includes(id)).length;
       const next = { playing:true, startedAt, by, volume:settings.volume, ...sleep, skippedTimer:state.skippedTimer ?? null, skippedStart:state.skippedStart ?? null, household:home, groupId:group.id, playerIds:ids, before, starting:null, failedAt:null,
-        lastError:took ? null : 'Hush is playing, but Sonos wouldn’t change the volume. Use the Sonos app to set it.' };
+        lastError:!took ? 'Hush is playing, but Sonos wouldn’t change the volume. Use the Sonos app to set it.'
+          : joined < ids.length ? `Hush is playing on ${joined} of ${ids.length} speakers: Sonos didn’t add the others to the group.` : null };
       await ref.set({ state:next }, { mergeFields:['state'] });   // a fresh state; the settings and what the watch saw stay
       return { started:true, state:publicState(next, startedAt) };
     };
@@ -195,7 +237,11 @@ export function createSleepSound({ db, sonos, streamBase, connected = async () =
         try { return await attempt(); }
         catch (error) { if (n >= RETRY_WAITS.length || !passing(error)) throw error; await wait(RETRY_WAITS[n]); }
       }
-    } catch (error) {
+    } catch (failed) {
+      // "Refresh the page" (the Devices page's advice for a group that's gone) doesn't help here.
+      const code = failed?.sonosCode || '', other = code && !/GROUP|GONE/.test(code);
+      const error = !gone(failed) ? failed : new SleepSoundError('unavailable', other ? `Sonos wouldn’t start Hush (${failed.status || 404}, ${code}). Try Play now again in a minute.`
+        : `Sonos kept changing the speaker group${code ? ` (${code})` : ''}, so Hush didn’t start. Try Play now again in a minute.`);
       await save({ ...state, starting:null, failedAt:now(), lastError:String(error?.message || 'Sonos didn’t answer.').slice(0, 200) }).catch(() => {});
       throw error;
     }

@@ -345,6 +345,80 @@ test('a Sonos hiccup at the start (late answer, no speakers listed for a moment)
   assert.equal(plan({ active:true, uuid:'n', start:new Date(T0).toISOString() }, cleanSettings({}), { playing:false, failedAt:T0 - 2 * 60000 }, T0), 'start', 'the 2-minute check tries again on its next run');
 });
 
+// Sonos answering for a group that changed or is gone (smart-home.js turns 404/410 into this).
+const goneError = (sonosCode = null, status = 410) => Object.assign(new Error(`Your speakers were regrouped${sonosCode ? ` (${sonosCode})` : ''}. Refresh the page.`), { code:'aborted', status, sonosCode });
+const ALL = ['nursery', 'kitchen', 'living'];
+
+test('Sonos finishing the group late: Hush waits for the finished group and starts on it', async () => {
+  const db = fakeDb(), sonos = fakeSonos(), waits = []; let pending = 0;
+  const api = async (path, options = {}) => {
+    // createGroup answers with an existing group it goes on adding the others to…
+    if (path === '/households/hh1/groups/createGroup') { pending = 2; return { group:{ id:'g-nursery', coordinatorId:'nursery', playerIds:['nursery'] } }; }
+    // …and the finished group, with a new ID, is listed a moment later.
+    if (path === '/households/hh1/groups' && pending > 0 && --pending === 0) sonos.setGroups([{ id:'g-all:2', coordinatorId:'nursery', playerIds:ALL }]);
+    const m = /^\/groups\/(.+)\/playbackSession$/.exec(path);
+    if (m && !sonos.groups().some(g => g.id === decodeURIComponent(m[1]))) throw goneError();
+    return sonos.api(path, options);
+  };
+  const sound = createSleepSound({ db, sonos:async () => api, streamBase:'https://fn.example/sleepStream', now:() => T0, wait:async ms => { waits.push(ms); } });
+  const started = await sound.start();
+  assert.equal(started.started, true);
+  assert.deepEqual(waits, [500], 'looked again after half a second, when the group was finished');
+  assert.deepEqual(sonos.calls.filter(c => c[1].endsWith('/playbackSession')).map(c => c[1]), ['/groups/g-all%3A2/playbackSession'], 'started on the finished group, never the half-made one');
+  const { state } = await sound.read();
+  assert.equal(state.groupId, 'g-all:2'); assert.equal(state.lastError, null);
+});
+
+test('a group that changes as Hush starts (404 ERROR_GROUP_CHANGED) is found again and Hush starts there', async () => {
+  const db = fakeDb(), sonos = fakeSonos(), waits = []; let changes = 1;
+  const api = async (path, options = {}) => {
+    if (path.endsWith('/playbackSession') && changes > 0) { changes--; sonos.setGroups([{ id:'g-all:3', coordinatorId:'nursery', playerIds:ALL }]); throw goneError('ERROR_GROUP_CHANGED', 404); }
+    return sonos.api(path, options);
+  };
+  const sound = createSleepSound({ db, sonos:async () => api, streamBase:'https://fn.example/sleepStream', now:() => T0, wait:async ms => { waits.push(ms); } });
+  assert.equal((await sound.start()).started, true);
+  assert.deepEqual(waits, [500], 'no full retry: just a look at the group again');
+  assert.equal((await sound.read()).state.groupId, 'g-all:3');
+  assert.equal(sonos.calls.filter(c => c[1].endsWith('/createGroup')).length, 1, 'grouped once');
+  assert.ok(sonos.calls.some(c => c[1] === '/playbackSessions/s-g-all%3A3/playbackSession/loadStreamUrl'));
+});
+
+test('speakers already grouped as chosen are not regrouped, and a speaker that won’t join still gets Hush on the rest', async () => {
+  const db = fakeDb(), sonos = fakeSonos();
+  sonos.setGroups([{ id:'g-all', coordinatorId:'kitchen', playerIds:['kitchen', 'living', 'nursery'] }]);
+  const sound = createSleepSound({ db, sonos:async () => sonos.api, streamBase:'https://fn.example/sleepStream', now:() => T0, wait:async () => {} });
+  assert.equal((await sound.start()).started, true);
+  assert.ok(!sonos.calls.some(c => c[1].endsWith('/createGroup')), 'already one group of these speakers');
+  assert.equal((await sound.read()).state.groupId, 'g-all');
+
+  const db2 = fakeDb(), stubborn = fakeSonos(), waits = [];
+  const api = async (path, options = {}) => {
+    if (path === '/households/hh1/groups/createGroup') {   // the Living Room never joins
+      stubborn.setGroups([{ id:'g-two', coordinatorId:'nursery', playerIds:['nursery', 'kitchen'] }, { id:'g-living', coordinatorId:'living', playerIds:['living'] }]);
+      return { group:{ id:'g-two', coordinatorId:'nursery', playerIds:['nursery', 'kitchen'] } };
+    }
+    return stubborn.api(path, options);
+  };
+  const partial = createSleepSound({ db:db2, sonos:async () => api, streamBase:'https://fn.example/sleepStream', now:() => T0, wait:async ms => { waits.push(ms); } });
+  assert.equal((await partial.start()).started, true);
+  assert.deepEqual(waits, [500, 1000, 1500, 3000], 'gave Sonos about six seconds');
+  const { state } = await partial.read();
+  assert.equal(state.groupId, 'g-two'); assert.equal(state.playing, true);
+  assert.equal(state.lastError, 'Hush is playing on 2 of 3 speakers: Sonos didn’t add the others to the group.');
+});
+
+test('a group Sonos keeps changing ends with a clear message, not “refresh the page”', async () => {
+  const sonos = fakeSonos(), waits = [];
+  const api = async (path, options = {}) => { if (path.endsWith('/playbackSession')) throw goneError('ERROR_GROUP_CHANGED', 404); return sonos.api(path, options); };
+  const sound = createSleepSound({ db:fakeDb(), sonos:async () => api, streamBase:'x', now:() => T0, wait:async ms => { waits.push(ms); } });
+  await assert.rejects(sound.start(), error => error.code === 'unavailable' && error.message === 'Sonos kept changing the speaker group (ERROR_GROUP_CHANGED), so Hush didn’t start. Try Play now again in a minute.');
+  assert.ok(waits.includes(2000) && waits.includes(5000), 'still three tries in all');
+  assert.match((await sound.read()).state.lastError, /kept changing the speaker group/);
+  const refused = async (path, options = {}) => { if (path.endsWith('/loadStreamUrl')) throw goneError('ERROR_UNSUPPORTED_NAMESPACE', 404); return fakeSonos().api(path, options); };
+  const other = createSleepSound({ db:fakeDb(), sonos:async () => refused, streamBase:'x', now:() => T0, wait:async () => {} });
+  await assert.rejects(other.start(), /Sonos wouldn’t start Hush \(404, ERROR_UNSUPPORTED_NAMESPACE\)/);
+});
+
 test('an account with an empty Sonos household listed first still finds the speakers', async () => {
   const db = fakeDb(), sonos = fakeSonos();
   const api = async (path, options = {}) => {

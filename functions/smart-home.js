@@ -76,10 +76,11 @@ export function hueCommand(command = {}) {
 async function sonosFetch(fetch, tokens, path, { method = 'GET', body } = {}) {
   const response = await fetch(`${SONOS.control}${path}`, { method, headers:{ authorization:`Bearer ${tokens.accessToken}`, ...(body ? { 'content-type':'application/json' } : {}) }, body:body ? JSON.stringify(body) : undefined, signal:AbortSignal.timeout(15000) });
   if (response.status === 401) fail('unauthenticated', 'Sonos signed this house out. Connect it again in Settings.');
-  if (response.status === 410 || response.status === 404) fail('aborted', 'Your speakers were regrouped. Refresh the page.');
   const text = await response.text().catch(() => '');
   // Sonos explains a refusal with an errorCode (ERROR_…): show it, so a failure says why.
   let code = ''; try { code = String(JSON.parse(text)?.errorCode || '').replace(/[^\w]/g, '').slice(0, 60); } catch {}
+  // 410 Gone, or 404 with ERROR_GROUP_CHANGED: the group we named isn't there any more.
+  if (response.status === 410 || response.status === 404) throw Object.assign(new SmartHomeError('aborted', `Your speakers were regrouped${code ? ` (${code})` : ''}. Refresh the page.`), { status:response.status, sonosCode:code || null });
   if (!response.ok) fail('unavailable', code ? `Sonos said no (${response.status}, ${code}). Try again in a moment.` : `Sonos didn’t answer (${response.status}). Are the speakers online?`);
   try { return text ? JSON.parse(text) : {}; } catch { return {}; }
 }

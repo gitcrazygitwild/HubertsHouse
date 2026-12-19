@@ -153,6 +153,12 @@ test('a Sonos refusal says Sonos’s reason, and a plain outage still asks if th
   await assert.rejects(sonosDevices({ accessToken:'S' }, { fetch }), error => error.code === 'unavailable' && error.message === 'Sonos said no (499, ERROR_SESSION_IN_PROGRESS). Try again in a moment.');
   const down = fakeFetch([[/households$/, { ok:false, status:503, text:async () => 'Service Unavailable' }]]);
   await assert.rejects(sonosDevices({ accessToken:'S' }, { fetch:down.fetch }), error => error.message === 'Sonos didn’t answer (503). Are the speakers online?');
+  // A group that changed or is gone (404/410) keeps Sonos's code, so Hush can tell it apart.
+  const changed = fakeFetch([[/households$/, json(404, { errorCode:'ERROR_GROUP_CHANGED' })]]);
+  await assert.rejects(sonosDevices({ accessToken:'S' }, { fetch:changed.fetch }), error => error.code === 'aborted' && error.status === 404 && error.sonosCode === 'ERROR_GROUP_CHANGED'
+    && error.message === 'Your speakers were regrouped (ERROR_GROUP_CHANGED). Refresh the page.');
+  const goneGroup = fakeFetch([[/households$/, { ok:false, status:410, text:async () => '' }]]);
+  await assert.rejects(sonosDevices({ accessToken:'S' }, { fetch:goneGroup.fetch }), error => error.code === 'aborted' && error.sonosCode === null && error.message === 'Your speakers were regrouped. Refresh the page.');
 });
 
 test('a signed-out provider asks to reconnect instead of failing vaguely', async () => {
