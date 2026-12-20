@@ -12,19 +12,31 @@ function fakeDb() {
   return { store, doc:ref, async runTransaction(fn) { return fn({ get:r => r.get(), set:(r, v, o) => r.set(v, o) }); } };
 }
 // A small Sonos household: Nursery alone, Kitchen + Living Room grouped and playing music.
+// Like Sonos, a group's ID changes when its speakers do, and a speaker taken out of a group
+// it led leaves the rest led by another speaker.
 function fakeSonos() {
   const calls = [], volumes = { nursery:12, kitchen:35, living:30 };
-  let groups = [{ id:'g-nursery', coordinatorId:'nursery', playerIds:['nursery'] }, { id:'g-kitchen', coordinatorId:'kitchen', playerIds:['kitchen', 'living'] }];
+  let groups = [{ id:'g-nursery', coordinatorId:'nursery', playerIds:['nursery'] }, { id:'g-kitchen', coordinatorId:'kitchen', playerIds:['kitchen', 'living'] }], seq = 0;
+  let players = [{ id:'nursery', name:'Nursery' }, { id:'kitchen', name:'Kitchen' }, { id:'living', name:'Living Room' }];
+  const without = ids => groups.map(g => { const left = g.playerIds.filter(id => !ids.includes(id)); return left.length === g.playerIds.length ? g : { id:`${g.id}~${++seq}`, coordinatorId:left.includes(g.coordinatorId) ? g.coordinatorId : left[0], playerIds:left }; }).filter(g => g.playerIds.length);
   let playing = null; const byGroup = {}, states = {}; // byGroup: what one group shows instead; states: a group's playback state
   const api = async (path, { method = 'GET', body } = {}) => {
     calls.push([method, path, body]);
     if (path === '/households') return { households:[{ id:'hh1' }] };
-    if (path === '/households/hh1/groups') return { groups, players:[{ id:'nursery', name:'Nursery' }, { id:'kitchen', name:'Kitchen' }, { id:'living', name:'Living Room' }] };
+    if (path === '/households/hh1/groups') return { groups, players };
     let m;
     if ((m = /^\/players\/(\w+)\/playerVolume$/.exec(path))) { if (method === 'POST') { volumes[m[1]] = body.volume; return {}; } return { volume:volumes[m[1]], muted:false, fixed:false }; }
     if (path === '/households/hh1/groups/createGroup') {
-      const ids = body.playerIds; groups = [...groups.map(g => ({ ...g, playerIds:g.playerIds.filter(id => !ids.includes(id)) })).filter(g => g.playerIds.length), { id:`g-${ids.join('+')}`, coordinatorId:ids[0], playerIds:ids }];
+      const ids = body.playerIds; groups = [...without(ids), { id:`g-${ids.join('+')}`, coordinatorId:ids[0], playerIds:ids }];
       return { group:groups.at(-1) };
+    }
+    // setGroupMembers keeps the group's leader and gives the group a new ID.
+    if ((m = /^\/groups\/(.+)\/groups\/setGroupMembers$/.exec(path))) {
+      const group = groups.find(g => g.id === decodeURIComponent(m[1]));
+      if (!group) throw Object.assign(new Error('Your speakers were regrouped. Refresh the page.'), { code:'aborted', status:410, sonosCode:'ERROR_RESOURCE_GONE' });
+      const ids = body.playerIds, lead = group.coordinatorId;
+      groups = [...without([...ids, ...group.playerIds]), { id:`${lead}:${++seq}`, coordinatorId:lead, playerIds:[lead, ...ids.filter(id => id !== lead)] }];
+      return {};
     }
     if ((m = /^\/groups\/(.+)\/playbackSession$/.exec(path))) return { sessionId:`s-${decodeURIComponent(m[1])}`, sessionCreated:true };
     if ((m = /^\/playbackSessions\/(.+)\/playbackSession\/loadStreamUrl$/.exec(path))) { playing = { name:body.stationMetadata.name, url:body.streamUrl }; return {}; }
@@ -34,7 +46,7 @@ function fakeSonos() {
     if ((m = /^\/groups\/(.+)\/playback$/.exec(path)) && method === 'GET') return { playbackState:states[decodeURIComponent(m[1])] || (playing ? 'PLAYBACK_STATE_PLAYING' : 'PLAYBACK_STATE_IDLE') };
     throw new Error(`unexpected ${method} ${path}`);
   };
-  return { api, calls, volumes, groups:() => groups, setPlaying:p => { playing = p; }, setGroups:g => { groups = g; }, showOn:(id, meta) => { byGroup[id] = meta; }, setState:(id, state) => { states[id] = state; } };
+  return { api, calls, volumes, groups:() => groups, setPlaying:p => { playing = p; }, setGroups:g => { groups = g; }, setPlayers:p => { players = p; }, showOn:(id, meta) => { byGroup[id] = meta; }, setState:(id, state) => { states[id] = state; } };
 }
 const T0 = Date.parse('2026-12-02T19:30:00-05:00');
 
@@ -352,8 +364,8 @@ const ALL = ['nursery', 'kitchen', 'living'];
 test('Sonos finishing the group late: Hush waits for the finished group and starts on it', async () => {
   const db = fakeDb(), sonos = fakeSonos(), waits = []; let pending = 0;
   const api = async (path, options = {}) => {
-    // createGroup answers with an existing group it goes on adding the others to…
-    if (path === '/households/hh1/groups/createGroup') { pending = 2; return { group:{ id:'g-nursery', coordinatorId:'nursery', playerIds:['nursery'] } }; }
+    // Sonos answers OK to adding the speakers while it's still doing it…
+    if (path.endsWith('/setGroupMembers')) { pending = 2; return {}; }
     // …and the finished group, with a new ID, is listed a moment later.
     if (path === '/households/hh1/groups' && pending > 0 && --pending === 0) sonos.setGroups([{ id:'g-all:2', coordinatorId:'nursery', playerIds:ALL }]);
     const m = /^\/groups\/(.+)\/playbackSession$/.exec(path);
@@ -379,7 +391,7 @@ test('a group that changes as Hush starts (404 ERROR_GROUP_CHANGED) is found aga
   assert.equal((await sound.start()).started, true);
   assert.deepEqual(waits, [500], 'no full retry: just a look at the group again');
   assert.equal((await sound.read()).state.groupId, 'g-all:3');
-  assert.equal(sonos.calls.filter(c => c[1].endsWith('/createGroup')).length, 1, 'grouped once');
+  assert.equal(sonos.calls.filter(c => /\/(createGroup|setGroupMembers)$/.test(c[1])).length, 1, 'grouped once');
   assert.ok(sonos.calls.some(c => c[1] === '/playbackSessions/s-g-all%3A3/playbackSession/loadStreamUrl'));
 });
 
@@ -393,9 +405,9 @@ test('speakers already grouped as chosen are not regrouped, and a speaker that w
 
   const db2 = fakeDb(), stubborn = fakeSonos(), waits = [];
   const api = async (path, options = {}) => {
-    if (path === '/households/hh1/groups/createGroup') {   // the Living Room never joins
+    if (path.endsWith('/setGroupMembers')) {   // the Living Room never joins
       stubborn.setGroups([{ id:'g-two', coordinatorId:'nursery', playerIds:['nursery', 'kitchen'] }, { id:'g-living', coordinatorId:'living', playerIds:['living'] }]);
-      return { group:{ id:'g-two', coordinatorId:'nursery', playerIds:['nursery', 'kitchen'] } };
+      return {};
     }
     return stubborn.api(path, options);
   };
@@ -404,7 +416,7 @@ test('speakers already grouped as chosen are not regrouped, and a speaker that w
   assert.deepEqual(waits, [500, 1000, 1500, 3000], 'gave Sonos about six seconds');
   const { state } = await partial.read();
   assert.equal(state.groupId, 'g-two'); assert.equal(state.playing, true);
-  assert.equal(state.lastError, 'Hush is playing on 2 of 3 speakers: Sonos didn’t add the others to the group.');
+  assert.equal(state.lastError, null); assert.equal(state.note, 'Sonos put 2 of 3 speakers in the group.', 'Settings says so while it plays');
 });
 
 test('a group Sonos keeps changing ends with a clear message, not “refresh the page”', async () => {
@@ -417,6 +429,86 @@ test('a group Sonos keeps changing ends with a clear message, not “refresh the
   const refused = async (path, options = {}) => { if (path.endsWith('/loadStreamUrl')) throw goneError('ERROR_UNSUPPORTED_NAMESPACE', 404); return fakeSonos().api(path, options); };
   const other = createSleepSound({ db:fakeDb(), sonos:async () => refused, streamBase:'x', now:() => T0, wait:async () => {} });
   await assert.rejects(other.start(), /Sonos wouldn’t start Hush \(404, ERROR_UNSUPPORTED_NAMESPACE\)/);
+});
+
+// The Living Room is a TV soundbar (Sonos lists HT_PLAYBACK among its capabilities).
+const WITH_TV = [{ id:'living', name:'Living Room', capabilities:['PLAYBACK', 'HT_PLAYBACK'] }, { id:'kitchen', name:'Kitchen', capabilities:['PLAYBACK'] }, { id:'nursery', name:'Nursery', capabilities:['PLAYBACK'] }];
+
+test('a regular speaker leads the Hush group, never the TV soundbar, even when the soundbar leads the speakers’ group now', async () => {
+  const db = fakeDb(), sonos = fakeSonos();
+  sonos.setPlayers(WITH_TV);
+  sonos.setGroups([{ id:'g-tv', coordinatorId:'living', playerIds:['living', 'kitchen'] }, { id:'g-nursery', coordinatorId:'nursery', playerIds:['nursery'] }]);
+  const sound = createSleepSound({ db, sonos:async () => sonos.api, streamBase:'https://fn.example/sleepStream', now:() => T0, wait:async () => {} });
+  assert.equal((await sound.start()).started, true);
+  const hush = sonos.groups().find(g => g.playerIds.length === 3);
+  assert.equal(hush.coordinatorId, 'kitchen', 'the Kitchen leads: Hush’s session isn’t on the soundbar');
+  assert.deepEqual(sonos.calls.filter(c => c[0] === 'POST' && /createGroup|setGroupMembers/.test(c[1])).map(c => [c[1].split('/').pop(), c[2].playerIds]),
+    [['createGroup', ['kitchen']], ['setGroupMembers', ['kitchen', 'living', 'nursery']]], 'the Kitchen out on its own, then the others added to its group');
+  assert.ok(sonos.calls.some(c => c[1] === `/groups/${encodeURIComponent(hush.id)}/playbackSession`));
+  const { state } = await sound.read();
+  assert.equal(state.note, null); assert.deepEqual(state.playerIds, ['kitchen', 'living', 'nursery']);
+});
+
+test('a TV soundbar that’s playing (the TV) is left out, and after Sonos keeps dropping Hush every TV speaker is', async () => {
+  const db = fakeDb(), sonos = fakeSonos();
+  sonos.setPlayers(WITH_TV);
+  sonos.setGroups([{ id:'g-tv', coordinatorId:'living', playerIds:['living'], playbackState:'PLAYBACK_STATE_PLAYING' }, { id:'g-kitchen', coordinatorId:'kitchen', playerIds:['kitchen'] }, { id:'g-nursery', coordinatorId:'nursery', playerIds:['nursery'] }]);
+  const sound = createSleepSound({ db, sonos:async () => sonos.api, streamBase:'https://fn.example/sleepStream', now:() => T0, wait:async () => {} });
+  assert.equal((await sound.start()).started, true);
+  const { state } = await sound.read();
+  assert.deepEqual(state.playerIds, ['kitchen', 'nursery'], 'the TV keeps playing in the Living Room');
+  assert.equal(sonos.volumes.living, 30, 'its volume untouched');
+  assert.equal(state.note, 'Living Room was left out: it was playing something (the TV?).');
+  assert.deepEqual(state.before.groups.flatMap(g => g.playerIds).sort(), ['kitchen', 'nursery'], 'stopping won’t regroup the TV');
+
+  // Sonos drops Hush whenever the soundbar is in the group (its TV turning on, say).
+  const db2 = fakeDb(), evicting = fakeSonos(), waits = [];
+  evicting.setPlayers(WITH_TV);
+  const api = async (path, options = {}) => {
+    const m = /^\/groups\/(.+)\/playbackSession$/.exec(path);
+    if (m && evicting.groups().find(g => g.id === decodeURIComponent(m[1]))?.playerIds.includes('living')) throw goneError('ERROR_RESOURCE_GONE');
+    return evicting.api(path, options);
+  };
+  const retried = createSleepSound({ db:db2, sonos:async () => api, streamBase:'https://fn.example/sleepStream', now:() => T0, wait:async ms => { waits.push(ms); } });
+  assert.equal((await retried.start()).started, true, 'it plays on the other speakers');
+  assert.ok(waits.includes(2000), 'one full retry');
+  const after = (await retried.read()).state;
+  assert.deepEqual(after.playerIds, ['kitchen', 'nursery']);
+  assert.equal(after.note, 'Living Room was left out: Sonos kept dropping Hush on TV speakers.');
+});
+
+test('a start that fails keeps what Sonos said at each step, for Settings', async () => {
+  const sonos = fakeSonos();
+  const api = async (path, options = {}) => { if (path.endsWith('/playbackSession')) throw goneError('ERROR_RESOURCE_GONE'); return sonos.api(path, options); };
+  const sound = createSleepSound({ db:fakeDb(), sonos:async () => api, streamBase:'x', now:() => T0, wait:async () => {} });
+  await assert.rejects(sound.start(), /ERROR_RESOURCE_GONE/);
+  const { state } = await sound.status();
+  const failed = state.trace.filter(step => !step.ok);
+  assert.ok(failed.length >= 1);
+  assert.deepEqual({ step:failed[0].step, on:failed[0].on, said:failed[0].said }, { step:'Start a session', on:'Nursery’s group', said:'410 ERROR_RESOURCE_GONE' });
+  assert.ok(failed[0].times >= 3, 'the same answer each time, counted once');
+  assert.ok(state.trace.some(step => step.ok && step.step === 'Add speakers to the group' && step.on === 'Nursery’s group'));
+  assert.ok(state.trace.length <= 40);
+  // A start that works afterwards keeps its own (all OK) steps, and Settings shows nothing.
+  const fine = createSleepSound({ db:fakeDb(), sonos:async () => fakeSonos().api, streamBase:'x', now:() => T0, wait:async () => {} });
+  await fine.start();
+  assert.ok((await fine.read()).state.trace.every(step => step.ok));
+});
+
+test('stopping turns the speakers down without that becoming the Hush volume, even if Today asks at the same moment', async () => {
+  const db = fakeDb(), sonos = fakeSonos(); let t = T0, inner = null;
+  const sound = createSleepSound({ db, sonos:async () => sonos.api, streamBase:'https://fn.example/sleepStream', now:() => t,
+    // Halfway down (60%), she wakes again in another tab and Today looks at the speakers.
+    wait:async ms => { if (ms === 1500 && !inner) inner = (async () => { const second = await sound.stop({ by:'auto' }); await sound.check(t, { force:true }); return second; })(); } });
+  await sound.start();
+  t += 3600000;
+  const first = await sound.stop({ by:'auto' }), second = await inner;
+  assert.equal(first.stopped, true); assert.equal(second.stopped, true); assert.equal(second.state.playing, false);
+  const { settings, state } = await sound.read();
+  assert.equal(settings.volume, 20, 'not 12 (60% of 20) or 6 (30%)');
+  assert.equal(state.playing, false); assert.equal(state.stopping, null);
+  assert.equal(sonos.calls.filter(c => c[1].endsWith('/playback/pause')).length, 1, 'paused once');
+  assert.deepEqual(sonos.volumes, { nursery:12, kitchen:35, living:30 }, 'put back how they were');
 });
 
 test('an account with an empty Sonos household listed first still finds the speakers', async () => {

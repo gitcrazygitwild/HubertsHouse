@@ -11,9 +11,18 @@
 //   found again and Hush starts there. A speaker that never joins is left out (Settings says
 //   so). Sonos sometimes answers a moment late, or lists no speakers just then, so a start
 //   that hits that waits and tries again (twice, a few seconds apart) before giving up.
+// - TV speakers: Hush's session lives on the group's leader, and a soundbar (HT_PLAYBACK)
+//   drops it the moment its TV plays. So a regular speaker leads (gather: it's taken out on its
+//   own, then the others are added with setGroupMembers, which keeps the leader); a soundbar
+//   that's playing something (the TV) is left out; and after Sonos keeps dropping Hush, the
+//   retry leaves out every soundbar.
+// - What Sonos said: each step of the last start (state.trace) shows in Settings after a
+//   start fails, so a new refusal says exactly which step and which Sonos code.
 // - Volume: changing it in Settings while Hush plays turns the speakers to it right away.
 // - Stop: if Hush is still what's playing, turn it down in two steps, pause, and put the
 //   groups and volumes back. If someone has since played something else, leave it alone.
+//   One stop at a time (state.stopping), and the speaker check waits meanwhile, so the
+//   turned-down volume never becomes the Hush volume.
 // - Replaced or stopped: if someone puts music on the speakers (playing or paused), pauses
 //   Hush in the Sonos app or on a speaker, or the speakers stop playing it, Hush counts as
 //   stopped, so Play and the next sleep start it again. Checked when Play is pressed and,
@@ -34,6 +43,9 @@ const isId = value => typeof value === 'string' && /^[\w.:-]{1,64}$/.test(value)
 export const RETRY_WAITS = [2000, 5000];
 // Sonos said the group we named is gone or changed (404/410, smart-home.js's 'aborted').
 const gone = error => error?.code === 'aborted';
+// A home theater speaker (a soundbar): it drops whatever plays the moment its TV comes on.
+const tvSpeaker = player => !!player?.capabilities?.includes?.('HT_PLAYBACK');
+const same = (a = [], b = []) => a.length === b.length && b.every(id => a.includes(id));
 // How long to give Sonos to finish putting the speakers in one group (about 6 s in all).
 export const SETTLE_WAITS = [500, 1000, 1500, 3000];
 export const passing = error => ['unavailable', 'aborted', 'deadline-exceeded', 'resource-exhausted', 'internal'].includes(error?.code) || ['TypeError', 'AbortError', 'TimeoutError'].includes(error?.name);
@@ -103,18 +115,37 @@ export function createSleepSound({ db, sonos, streamBase, connected = async () =
   // that isn't finished: an existing group it goes on adding the other speakers to, whose ID
   // changes when that's done, and a session started on the old ID is dropped or refused. So
   // look until one group holds every speaker (or give up and use the one holding the most,
-  // the lead speaker's on a tie). first: wait before the first look too.
-  async function settle(api, home, ids, lead, { first = 0 } = {}) {
+  // the lead speaker's on a tie). first: wait before the first look too; ready: what counts
+  // as done (default: one group holds them all).
+  async function settle(api, home, ids, lead, { first = 0, ready = null } = {}) {
     const mine = g => g.playerIds?.filter(id => ids.includes(id)).length || 0;
+    const done = ready || (g => mine(g) === ids.length);
     let best = null;
     for (const ms of [first, ...SETTLE_WAITS]) {
       if (ms) await wait(ms);
       const { groups = [] } = await api(`/households/${enc(home)}/groups`).catch(() => ({}));
       const top = groups.filter(mine).sort((a, b) => mine(b) - mine(a) || b.playerIds.includes(lead) - a.playerIds.includes(lead))[0];
       if (top && (!best || mine(top) >= mine(best))) best = top;
-      if (best && mine(best) === ids.length) return best;
+      if (best && done(best)) return best;
     }
     return best;
+  }
+  // Put the speakers in one group led by ids[0]. Hush's session lives on the group's leader,
+  // and Sonos now builds createGroup on the biggest group already there and keeps its leader,
+  // which can be a TV soundbar that drops Hush the moment the TV plays. So: take the lead
+  // speaker out on its own if another speaker leads its group, then set its group's members
+  // (the leader stays). createGroup as before if Sonos won't.
+  async function gather(api, home, groups, ids) {
+    const lead = ids[0], make = playerIds => api(`/households/${enc(home)}/groups/createGroup`, { method:'POST', body:{ playerIds } }).catch(error => { if (gone(error)) return {}; throw error; });
+    let own = groups.find(g => g.playerIds?.includes(lead)) || null;
+    if (own?.coordinatorId !== lead) { await make([lead]); own = await settle(api, home, [lead], lead, { ready:g => g.coordinatorId === lead }); }
+    if (own?.coordinatorId === lead) {
+      if (same(own.playerIds, ids)) return own;
+      const set = await api(`/groups/${enc(own.id)}/groups/setGroupMembers`, { method:'POST', body:{ playerIds:ids } }).then(() => true, error => { if (error?.code === 'unauthenticated') throw error; return false; });
+      if (set) { const group = await settle(api, home, ids, lead); if (group) return group; }
+    }
+    const made = await make(ids);
+    return await settle(api, home, ids, lead) || made.group || null;
   }
   // What our speakers are at, when they agree (players with a fixed volume don't count).
   async function agreedVolume(api, ids) {
@@ -147,13 +178,15 @@ export function createSleepSound({ db, sonos, streamBase, connected = async () =
     return { gone:null, volume:await agreedVolume(api, hush.flatMap(x => x.g.playerIds.filter(id => ids.includes(id)))) };
   }
   const CHECK_GAP = 100000;                                  // look at the speakers at most every 100 s
+  // A stop is turning the speakers down (to 60%, then 30%): what they're at isn't the Hush volume.
+  const stopping = (state, t) => !!state.stopping && t - state.stopping < 60000;
   // While Hush plays: look at the speakers (at most every CHECK_GAP unless forced). Notes
   // when Hush was replaced or stopped, leaving the speakers alone, and keeps a volume changed
   // on the Sonos (for next time too). Only if Hush wasn't stopped or started again meanwhile.
   async function check(t = now(), { force = false } = {}) {
     const claimed = await db.runTransaction(async tx => {
       const state = (await tx.get(ref)).data()?.state || {};
-      if (!isPlaying(state, t) || (!force && t - (state.checkedAt || 0) < CHECK_GAP)) return null;
+      if (!isPlaying(state, t) || stopping(state, t) || (!force && t - (state.checkedAt || 0) < CHECK_GAP)) return null;
       tx.set(ref, { state:{ ...state, checkedAt:t } }, { merge:true }); return state;
     });
     if (!claimed) return;
@@ -161,13 +194,13 @@ export function createSleepSound({ db, sonos, streamBase, connected = async () =
     if (!seen.gone && seen.volume == null) return;
     await db.runTransaction(async tx => {
       const data = (await tx.get(ref)).data() || {}, state = data.state || {};
-      if (!isPlaying(state, t) || state.startedAt !== claimed.startedAt) return;
+      if (!isPlaying(state, t) || stopping(state, t) || state.startedAt !== claimed.startedAt) return;
       if (seen.gone) tx.set(ref, { state:{ ...state, playing:false, starting:null, stoppedAt:t, stoppedBy:seen.gone, checkedAt:t } }, { merge:true });
       else if (seen.volume !== state.volume) tx.set(ref, { state:{ ...state, volume:seen.volume }, settings:cleanSettings({ ...(data.settings || {}), volume:seen.volume }) }, { merge:true });
     });
   }
   const publicSeen = seen => seen ? { at:seen.at, active:!!seen.active, why:seen.why || null } : null;
-  const publicState = (state, t) => ({ playing:isPlaying(state, t), startedAt:state.startedAt || null, by:state.by || null, speakers:state.playerIds?.length || 0, volume:state.volume ?? null, lastError:state.lastError || null, stoppedAt:state.stoppedAt || null, stoppedBy:state.stoppedBy || null, replaced:state.stoppedBy === 'replaced' });
+  const publicState = (state, t) => ({ playing:isPlaying(state, t), startedAt:state.startedAt || null, by:state.by || null, speakers:state.playerIds?.length || 0, volume:state.volume ?? null, lastError:state.lastError || null, note:state.note || null, trace:Array.isArray(state.trace) ? state.trace : [], stoppedAt:state.stoppedAt || null, stoppedBy:state.stoppedBy || null, replaced:state.stoppedBy === 'replaced' });
   // Every speaker in the group to this volume; if Sonos refuses them one by one, the group
   // volume instead. Returns how many speakers took it (players with a fixed volume never do).
   async function applyVolume(api, groupId, ids, volume) {
@@ -192,21 +225,56 @@ export function createSleepSound({ db, sonos, streamBase, connected = async () =
     // Started by hand while Frankie sleeps: treat it as that sleep's, so it stops when she wakes.
     if (!timer && seen?.active && t - seen.at < 10 * 60000) timer = seen;
     const sleep = timer ? sleepOf(timer) : { timerId:null, timerStart:null };
-    let before = null;                                       // how the speakers were, from the first try that saw them
+    let before = null, skipTV = false;                       // how the speakers were, from the first try that saw them
+    // What Sonos was asked and said during this start (Settings → Hush, "What Sonos said").
+    const trace = [], names = new Map(), leaders = new Map(), t0 = now();
+    const nameOf = id => names.get(id) || 'a speaker';
+    const whose = (path, body) => {
+      const group = /^\/groups\/([^/]+)\//.exec(path)?.[1];
+      if (group) { const id = decodeURIComponent(group); return `${nameOf(leaders.get(id) || id.split(':')[0])}’s group`; }
+      const ids = body?.playerIds || [];
+      return ids.length ? `${nameOf(ids[0])}${ids.length > 1 ? ` + ${ids.length - 1}` : ''}` : '';
+    };
+    const STEPS = [[/\/createGroup$/, 'Group speakers'], [/\/setGroupMembers$/, 'Add speakers to the group'], [/\/playbackSession$/, 'Start a session'], [/\/loadStreamUrl$/, 'Load Hush'], [/Volume$/, 'Set the volume'], [/\/groups$/, 'List speakers'], [/\/households$/, 'List homes']];
+    const record = (path, options, error) => {
+      if (!error && options.method !== 'POST') return;
+      if (!error && /Volume$/.test(path)) return;                                   // a volume that took: nothing to say
+      const step = STEPS.find(([pattern]) => pattern.test(path))?.[1] || 'Ask Sonos', on = whose(path, options.body);
+      const said = error ? (error.sonosCode ? `${error.status || ''} ${error.sonosCode}`.trim() : String(error.message || 'no answer').slice(0, 90)) : 'OK';
+      const last = trace.at(-1);
+      if (last && last.step === step && last.on === on && last.said === said) { last.times = (last.times || 1) + 1; return; }
+      if (trace.length < 40) trace.push({ step, on, said, ok:!error, at:Math.max(0, Math.round((now() - t0) / 100) / 10) });
+    };
+    const traced = api => async (path, options = {}) => {
+      try {
+        const answer = await api(path, options);
+        for (const g of answer?.groups || []) leaders.set(g.id, g.coordinatorId);
+        for (const p of answer?.players || []) names.set(p.id, String(p.name || 'Speaker').slice(0, 40));
+        if (answer?.group?.id) leaders.set(answer.group.id, answer.group.coordinatorId);
+        record(path, options);
+        return answer;
+      } catch (error) { record(path, options, error); throw error; }
+    };
     const attempt = async () => {
-      const api = await sonos(), { home, groups, chosen } = await speakers(api, settings.players);
-      if (!chosen.length) fail('unavailable', settings.players ? 'Sonos didn’t list the chosen speakers. Are they on? You can pick others in Settings.' : 'Sonos didn’t list any speakers. Are they on?');
-      const ids = chosen.map(p => p.id);
+      const api = traced(await sonos()), found = await speakers(api, settings.players), { home, groups } = found;
+      if (!found.chosen.length) fail('unavailable', settings.players ? 'Sonos didn’t list the chosen speakers. Are they on? You can pick others in Settings.' : 'Sonos didn’t list any speakers. Are they on?');
+      // A TV speaker that's playing something (the TV, most likely) is left out: grouping it
+      // would cut off the TV, and Sonos drops Hush on it when the TV plays. After Sonos kept
+      // dropping Hush, every TV speaker is left out.
+      const playing = new Set(groups.filter(g => /PLAYING/.test(g.playbackState || '')).flatMap(g => g.playerIds || []));
+      let leftOut = found.chosen.filter(p => tvSpeaker(p) && (skipTV || playing.has(p.id)));
+      let chosen = found.chosen.filter(p => !leftOut.includes(p));
+      if (!chosen.length) { chosen = found.chosen; leftOut = []; }
+      // The lead speaker holds Hush's session: a regular speaker when there is one.
+      const lead = chosen.find(p => !tvSpeaker(p)) || chosen[0];
+      const ids = [lead.id, ...chosen.filter(p => p !== lead).map(p => p.id)];
       if (!before) {
         before = { groups:groups.filter(g => g.playerIds?.some(id => ids.includes(id))).map(g => ({ coordinatorId:g.coordinatorId, playerIds:g.playerIds.filter(id => ids.includes(id)) })), volumes:{} };
         await Promise.all(ids.map(async id => { const v = await api(`/players/${enc(id)}/playerVolume`).catch(() => null); if (Number.isFinite(v?.volume) && !v.fixed) before.volumes[id] = v.volume; }));
       }
-      // Already one group of just these speakers (say, left from last time)? Then don't regroup.
-      let group = groups.find(g => g.playerIds?.length === ids.length && ids.every(id => g.playerIds.includes(id))) || null;
-      if (!group) {
-        const made = await api(`/households/${enc(home)}/groups/createGroup`, { method:'POST', body:{ playerIds:ids } }).catch(error => { if (gone(error)) return {}; throw error; });
-        group = await settle(api, home, ids, made.group?.coordinatorId || ids[0]) || made.group || null;
-      }
+      // Already one group of just these speakers, led by a regular speaker? Then don't regroup.
+      const tvIds = new Set(found.chosen.filter(tvSpeaker).map(p => p.id));
+      let group = groups.find(g => same(g.playerIds, ids) && (!tvIds.has(g.coordinatorId) || tvIds.has(lead.id))) || await gather(api, home, groups, ids);
       if (!group?.id) fail('unavailable', 'Sonos didn’t group the speakers. Try again.');
       await applyVolume(api, group.id, ids, settings.volume);
       const startedAt = now(), streamUrl = `${streamBase}/${streamPath(startedAt)}`;
@@ -219,40 +287,60 @@ export function createSleepSound({ db, sonos, streamBase, connected = async () =
           await api(`/playbackSessions/${enc(sessionId)}/playbackSession/loadStreamUrl`, { method:'POST', body:{ streamUrl, playOnCompletion:true, stationMetadata:{ name:streamName } } });
           break;
         } catch (error) {
-          const fresh = n < 2 && gone(error) ? await settle(api, home, ids, group.coordinatorId, { first:SETTLE_WAITS[0] }) : null;
+          const fresh = n < 2 && gone(error) ? await settle(api, home, ids, lead.id, { first:SETTLE_WAITS[0] }) : null;
           if (!fresh?.id) throw error;
           group = fresh;
         }
       }
       const took = await applyVolume(api, group.id, ids, settings.volume);
       const joined = ids.filter(id => group.playerIds?.includes(id)).length;
-      const next = { playing:true, startedAt, by, volume:settings.volume, ...sleep, skippedTimer:state.skippedTimer ?? null, skippedStart:state.skippedStart ?? null, household:home, groupId:group.id, playerIds:ids, before, starting:null, failedAt:null,
-        lastError:!took ? 'Hush is playing, but Sonos wouldn’t change the volume. Use the Sonos app to set it.'
-          : joined < ids.length ? `Hush is playing on ${joined} of ${ids.length} speakers: Sonos didn’t add the others to the group.` : null };
+      // How things were, for the speakers Hush has (a retry may have left a TV speaker out).
+      const kept = { groups:before.groups.map(g => ({ ...g, playerIds:g.playerIds.filter(id => ids.includes(id)) })).filter(g => g.playerIds.length).map(g => ({ ...g, coordinatorId:g.playerIds.includes(g.coordinatorId) ? g.coordinatorId : g.playerIds[0] })),
+        volumes:Object.fromEntries(Object.entries(before.volumes).filter(([id]) => ids.includes(id))) };
+      const list = items => items.length < 3 ? items.join(' and ') : `${items.slice(0, -1).join(', ')} and ${items.at(-1)}`;
+      const notes = [
+        leftOut.length ? `${list(leftOut.map(p => names.get(p.id) || p.name || 'A TV speaker'))} ${leftOut.length === 1 ? 'was' : 'were'} left out: ${skipTV ? 'Sonos kept dropping Hush on TV speakers' : `${leftOut.length === 1 ? 'it was' : 'they were'} playing something (the TV?)`}.` : '',
+        joined < ids.length ? `Sonos put ${joined} of ${ids.length} speakers in the group.` : '',
+        took ? '' : 'Sonos wouldn’t change the volume: use the Sonos app to set it.'].filter(Boolean);
+      const next = { playing:true, startedAt, by, volume:settings.volume, ...sleep, skippedTimer:state.skippedTimer ?? null, skippedStart:state.skippedStart ?? null, household:home, groupId:group.id, playerIds:ids, before:kept, starting:null, failedAt:null,
+        lastError:null, note:notes.join(' ') || null, trace };
       await ref.set({ state:next }, { mergeFields:['state'] });   // a fresh state; the settings and what the watch saw stay
       return { started:true, state:publicState(next, startedAt) };
     };
     try {
       for (let n = 0; ; n++) {
         try { return await attempt(); }
-        catch (error) { if (n >= RETRY_WAITS.length || !passing(error)) throw error; await wait(RETRY_WAITS[n]); }
+        catch (error) {
+          if (n >= RETRY_WAITS.length || !passing(error)) throw error;
+          if (gone(error)) skipTV = true;                        // Sonos dropped it: try without the TV speakers
+          await wait(RETRY_WAITS[n]);
+        }
       }
     } catch (failed) {
       // "Refresh the page" (the Devices page's advice for a group that's gone) doesn't help here.
       const code = failed?.sonosCode || '', other = code && !/GROUP|GONE/.test(code);
       const error = !gone(failed) ? failed : new SleepSoundError('unavailable', other ? `Sonos wouldn’t start Hush (${failed.status || 404}, ${code}). Try Play now again in a minute.`
         : `Sonos kept changing the speaker group${code ? ` (${code})` : ''}, so Hush didn’t start. Try Play now again in a minute.`);
-      await save({ ...state, starting:null, failedAt:now(), lastError:String(error?.message || 'Sonos didn’t answer.').slice(0, 200) }).catch(() => {});
+      await save({ ...state, starting:null, failedAt:now(), lastError:String(error?.message || 'Sonos didn’t answer.').slice(0, 200), note:null, trace }).catch(() => {});
       throw error;
     }
   }
 
   async function stop({ by = 'manual' } = {}) {
-    const t = now(), { state } = await read();
+    const t = now();
+    // One stop at a time: a second one (she woke, and Today asked too) would read the speakers
+    // halfway down and keep that as the Hush volume. The speaker check waits meanwhile too.
+    const state = await db.runTransaction(async tx => {
+      const current = (await tx.get(ref)).data()?.state || { playing:false };
+      if (isPlaying(current, t) && stopping(current, t)) return null;
+      if (isPlaying(current, t)) tx.set(ref, { state:{ ...current, stopping:t } }, { merge:true });
+      return current;
+    });
+    if (!state) { const { state:current } = await read(); return { stopped:true, state:publicState({ ...current, playing:false }, t) }; }
     const skip = by === 'manual' && state.timerId != null && isPlaying(state, t);
-    const done = { ...state, playing:false, starting:null, stoppedAt:t, stoppedBy:by, skippedTimer:skip ? state.timerId : state.skippedTimer ?? null, skippedStart:skip ? state.timerStart ?? null : state.skippedStart ?? null };
+    const done = { ...state, playing:false, starting:null, stopping:null, stoppedAt:t, stoppedBy:by, skippedTimer:skip ? state.timerId : state.skippedTimer ?? null, skippedStart:skip ? state.timerStart ?? null : state.skippedStart ?? null };
     if (!isPlaying(state, t)) { await save(done); return { stopped:false, state:publicState(done, t) }; }
-    const api = await sonos();
+    const api = await sonos().catch(async error => { await save({ ...state, stopping:null }).catch(() => {}); throw error; });
     const { groups = [] } = await api(`/households/${enc(state.household)}/groups`).catch(() => ({ groups:[] }));
     const group = groups.find(g => g.id === state.groupId) || groups.find(g => g.playerIds?.some(id => state.playerIds.includes(id)));
     const meta = group ? await api(`/groups/${enc(group.id)}/playbackMetadata`).catch(() => null) : null;
