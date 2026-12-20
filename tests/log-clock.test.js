@@ -27,6 +27,10 @@ test('Fell asleep: the last such time before she woke, across midnight; a time j
   const slip = placeClock('asleep', '06:30', { start:end - 3600000, end, now }).start;
   assert.equal(slip, at('2026-03-04T06:30'), 'after the wake-up, so the window says so instead of saving a 24-hour sleep');
   assert.equal(placeClock('asleep', '06:15', { start:end - 3600000, end, now }).start, at('2026-03-04T06:15'), 'the same minute is a zero-length sleep, not a day');
+  // Woke just before midnight: a time just after it is the next day's, still a slip, not a 23-hour sleep.
+  const late = at('2026-03-04T23:52');
+  assert.equal(placeClock('asleep', '00:02', { start:late - 3600000, end:late, now:late + 300000 }).start, at('2026-03-05T00:02'), 'ten minutes after waking, across midnight');
+  assert.equal(placeClock('asleep', '23:10', { start:late - 3600000, end:late, now:late + 300000 }).start, at('2026-03-04T23:10'));
 });
 
 test('Woke up: moves only the wake-up; one before she fell asleep is left for the window to flag', () => {

@@ -27,7 +27,7 @@ const WHY = {
   failed:'Sonos didn’t start it.'
 };
 export function nowPlayingText(state, seen = null, now = Date.now()) {
-  if (state?.playing) return `Playing on ${state.speakers === 1 ? 'one speaker' : `${state.speakers || 'your'} speakers`} since ${at(state.startedAt)}${state.by === 'auto' ? ' (she fell asleep)' : ''}.`;
+  if (state?.playing) return `Playing on ${state.speakers === 1 ? 'one speaker' : `${state.speakers || 'your'} speakers`} since ${at(state.startedAt)}${state.by === 'auto' ? ' (she fell asleep)' : ''}.${state.note ? ` ${state.note}` : ''}`;
   if (state?.lastError && (!seen || ['retry', 'failed', 'asleep'].includes(seen.why))) return `Last try didn’t work: ${state.lastError}${seen?.active && ['retry', 'failed'].includes(seen.why) ? ' It tries again every couple of minutes while she sleeps.' : ''}`;
   const rest = seen?.active ? ', so it stays off for the rest of this sleep' : '';
   if (state?.replaced) return `Off: music took over the Sonos${rest}. Play now brings Hush back.`;
@@ -37,6 +37,14 @@ export function nowPlayingText(state, seen = null, now = Date.now()) {
   const stale = seen?.at && now - seen.at > 10 * 60000 ? ` Last heard from Huckleberry at ${at(seen.at)}.` : '';
   return `Off right now.${why}${stale}`;
 }
+// After a start that didn't work: each step Sonos was asked, and what it said.
+export function traceHTML(state) {
+  const steps = Array.isArray(state?.trace) ? state.trace : [];
+  if (state?.playing || !steps.some(step => !step.ok)) return '';
+  return `<details class="hush-trace"><summary>What Sonos said last time</summary><ol>${steps.map(step =>
+    `<li class="${step.ok ? 'is-ok' : 'is-no'}"><span>${esc(step.step)}${step.on ? ` · ${esc(step.on)}` : ''}${step.times > 1 ? ` ×${Number(step.times)}` : ''}</span> <strong>${esc(step.said)}</strong></li>`).join('')}</ol>
+    <p class="tiny muted">Send this to Claude if Hush keeps failing.</p></details>`;
+}
 export function sleepSoundHTML(s, { demo:preview = false, canListen = false, listening:on = false, busy:wait = false } = {}) {
   if (!s) return '<p class="tiny muted">Checking the speakers…</p>';
   if (!s.speakers) return needsSonos(s.problem)
@@ -45,6 +53,7 @@ export function sleepSoundHTML(s, { demo:preview = false, canListen = false, lis
   const off = wait ? ' disabled' : '', all = !s.settings.players, chosen = new Set(s.settings.players || []);
   return `<div class="hush-now${s.state.playing ? ' is-playing' : ''}"><span class="hush-dot" aria-hidden="true"></span><span class="hush-status" role="status">${esc(nowPlayingText(s.state, s.seen))}</span>
       <button type="button" class="btn${s.state.playing ? '' : ' btn-primary'}" data-hush="${s.state.playing ? 'stop' : 'start'}"${off}>${s.state.playing ? '■ Stop' : '▶ Play now'}</button></div>
+    ${traceHTML(s.state)}
     <label class="push-choice hush-auto"><input type="checkbox" data-hush-set="auto"${s.settings.auto ? ' checked' : ''}${off} /><span><strong>Play when Frankie falls asleep</strong><small>Starts when a sleep starts (here, by Siri or in Huckleberry) and stops when she wakes</small></span></label>
     <label class="hush-volume"><span>Volume <output>${s.settings.volume}</output></span><input type="range" min="5" max="60" step="1" value="${s.settings.volume}" data-hush-set="volume" aria-label="Sleep sound volume"${off} /></label>
     <fieldset class="hush-speakers"><legend>Speakers</legend>

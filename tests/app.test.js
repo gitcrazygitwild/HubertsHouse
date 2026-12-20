@@ -1464,6 +1464,15 @@ test('the sleep sound: a Hush button on Today and a settings card with every spe
   assert.match(w.nowPlayingText({ playing:false }, { at:now - 3600000, why:'awake' }, now), /^Off right now\. Huckleberry shows no sleep timer running\. Last heard from Huckleberry at /);
   assert.equal(w.nowPlayingText({ playing:false, lastError:'Sonos didn’t answer (503). Are the speakers online?' }, { at:now - 60000, active:true, why:'failed' }, now), 'Last try didn’t work: Sonos didn’t answer (503). Are the speakers online? It tries again every couple of minutes while she sleeps.');
   assert.match(w.sleepSoundHTML({ speakers:null, problem:'Connect Sonos in Settings first.' }), /Connect Sonos first/);
+  // A speaker left out says so while Hush plays; a failed start lists what Sonos said.
+  assert.match(w.nowPlayingText({ playing:true, speakers:2, startedAt:'2026-12-02T19:42:00', note:'Living Room was left out: it was playing something (the TV?).' }), /^Playing on 2 speakers since .*\. Living Room was left out: it was playing something \(the TV\?\)\.$/);
+  const card = state => { const box = doc.createElement('div'); box.innerHTML = w.sleepSoundHTML({ settings:{ auto:true, volume:20, players:null }, state, speakers:[{ id:'k', name:'Kitchen' }] }); return box; };
+  const failed = card({ playing:false, lastError:'Sonos kept changing the speaker group (ERROR_RESOURCE_GONE), so Hush didn’t start.', trace:[{ step:'Add speakers to the group', on:'Kitchen’s group', said:'OK', ok:true }, { step:'Start a session', on:'Kitchen’s group', said:'410 ERROR_RESOURCE_GONE', ok:false, times:3 }] });
+  assert.equal(failed.querySelector('.hush-trace summary').textContent, 'What Sonos said last time');
+  assert.deepEqual([...failed.querySelectorAll('.hush-trace li')].map(li => li.textContent.trim()), ['Add speakers to the group · Kitchen’s group OK', 'Start a session · Kitchen’s group ×3 410 ERROR_RESOURCE_GONE']);
+  assert.equal(failed.querySelector('.hush-trace').open, false, 'folded away until tapped');
+  assert.equal(card({ playing:true, startedAt:'2026-12-02T19:42:00', trace:[{ step:'Start a session', said:'410', ok:false }] }).querySelector('.hush-trace'), null, 'not while Hush plays');
+  assert.equal(card({ playing:false, trace:[{ step:'Load Hush', said:'OK', ok:true }] }).querySelector('.hush-trace'), null, 'nothing to show when every step worked');
   assert.deepEqual(errors,[]);
 });
 

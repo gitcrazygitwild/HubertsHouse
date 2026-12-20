@@ -38,7 +38,7 @@ export function placeClock(which, clock, { start, end, anchor, now = Date.now() 
   if (which === 'when') return { start:past(nearestClock(clock, anchor ?? start)) };
   if (which === 'woke') return { end:past(nearestClock(clock, anchor ?? end)) };
   let asleep = onDay(clock, end); if (asleep >= end) asleep = onDay(clock, end - DAY);
-  return { start:end - asleep > 20 * 3600000 ? onDay(clock, end) : asleep };
+  return { start:end - asleep > 20 * 3600000 ? nearestClock(clock, end) : asleep };   // a slip: just after waking, the next day's near midnight
 }
 const clockSource = input => $(input.dataset.clock === 'woke' ? 'babyLogEnd' : 'babyLogStart');
 function applyClock(input) {
