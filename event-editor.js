@@ -1,19 +1,17 @@
 import { dateKey } from './household-model.js';
 import { localDate } from './calendar-model.js';
-import { initTimeDial } from './time-dial.js';
 
 const clock = date => `${String(date.getHours()).padStart(2,'0')}:${String(date.getMinutes()).padStart(2,'0')}`;
 const dayNumber = value => Date.parse(`${value}T00:00:00Z`)/86400000;
-export function eventRangeSummary(start,end,allDay) {
+// The line under Starts and Ends: how long it lasts, or what's wrong with it.
+export function eventLength(start,end,allDay) {
   const from = localDate(start), to = localDate(end || start);
-  if (isNaN(from) || isNaN(to)) return 'Choose a start and end.';
-  if (to < from || (!allDay && +to === +from)) return 'End must be after start. For an overnight plan, choose the next date.';
-  const dates = new Intl.DateTimeFormat([], {weekday:'short',month:'short',day:'numeric',...(from.getFullYear() !== to.getFullYear() ? {year:'numeric'} : {})});
-  if (allDay) { const days = dayNumber(dateKey(to))-dayNumber(dateKey(from))+1; return `${dates.formatRange(from,to)} · ${days === 1 ? 'All day' : `${days} days, including the end date`}`; }
-  const duration = Math.round((to-from)/60000), hours = Math.floor(duration/60), minutes = duration%60;
-  const length = `${hours ? `${hours}h ` : ''}${minutes ? `${minutes}m` : ''}`.trim();
-  const times = new Intl.DateTimeFormat([], {hour:'numeric',minute:'2-digit'});
-  return `${dates.formatRange(from,to)} · ${times.formatRange(from,to)} · ${length}`;
+  if (isNaN(from) || isNaN(to)) return 'Choose when it starts and ends.';
+  if (to < from || (!allDay && +to === +from)) return 'Ends needs to be after Starts. For an overnight plan, choose the next day.';
+  if (allDay) { const days = dayNumber(dateKey(to))-dayNumber(dateKey(from))+1; return days === 1 ? 'All day' : `${days} days`; }
+  const total = Math.round((to-from)/60000), days = Math.floor(total/1440), hours = Math.floor(total%1440/60), minutes = total%60;
+  const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
+  return [days && plural(days,'day'), hours && plural(hours,'hour'), minutes && `${minutes} min`].filter(Boolean).join(' ');
 }
 export function initEventDateEditor({onChange=()=>{}}={}) {
   const $ = id => document.getElementById(id), start=$('evtStart'),end=$('evtEnd'),allDay=$('evtAllDay');
@@ -26,24 +24,12 @@ export function initEventDateEditor({onChange=()=>{}}={}) {
     fields[1].value = isAllDay ? previousTimes[0] : from && !isNaN(from) ? clock(from) : '09:00'; fields[3].value = isAllDay ? previousTimes[1] : to && !isNaN(to) ? clock(to) : '10:00';
     fields[1].closest('label').hidden=isAllDay; fields[3].closest('label').hidden=isAllDay;
     fields[1].required=!isAllDay; fields[3].required=!isAllDay;
-    $('eventDurations').hidden=isAllDay; $('eventEndDateLabel').textContent=isAllDay ? 'Last day · included' : 'End date';
     fields[2].min=fields[0].value;
     const invalid=from && to && (to<from || (!isAllDay && +to===+from));
-    fields[3].setCustomValidity(!isAllDay && invalid ? 'End must be after start. Choose the next end date for an overnight event.' : '');
-    fields[2].setCustomValidity(isAllDay && invalid ? 'The last day cannot be before the first.' : '');
-    $('eventDateSummary').textContent=eventRangeSummary(start.value,end.value,isAllDay);
-    $('eventTimezone').textContent=`Times shown in ${Intl.DateTimeFormat().resolvedOptions().timeZone.replaceAll('_',' ')}.`;
-    document.querySelectorAll('[data-event-duration]').forEach(button => button.setAttribute('aria-pressed',String(!isAllDay && to-from===Number(button.dataset.eventDuration)*60000)));
-    drawDays(from); dial?.draw();
-  }
-  // Two weeks of day chips (Today, Tomorrow, Tue 24…), redrawn so "Today" is always right.
-  function drawDays(from) {
-    const box=$('eventDays'); if (!box) return;
-    const today=new Date(); today.setHours(12,0,0,0);
-    const picked=from && !isNaN(from) ? dateKey(from) : '';
-    box.innerHTML=Array.from({length:14},(_,i)=>{ const d=new Date(today); d.setDate(d.getDate()+i);
-      const name=i===0?'Today':i===1?'Tomorrow':d.toLocaleDateString([], {weekday:'short'}), num=i>1?`<b>${d.getDate()}</b>`:'';
-      return `<button type="button" data-event-date="${i}" aria-pressed="${dateKey(d)===picked}"><span>${name}</span>${num}</button>`; }).join('');
+    fields[3].setCustomValidity(!isAllDay && invalid ? 'Ends needs to be after Starts. For an overnight plan, choose the next day.' : '');
+    fields[2].setCustomValidity(isAllDay && invalid ? 'The last day can’t be before the first.' : '');
+    $('eventDateSummary').textContent=eventLength(start.value,end.value,isAllDay);
+    $('eventDateSummary').classList.toggle('is-wrong',!!invalid);
   }
   function set(isAllDay,from,to) {
     allDay.checked=isAllDay; start.type=isAllDay?'date':'datetime-local'; end.type=start.type;
@@ -72,19 +58,6 @@ export function initEventDateEditor({onChange=()=>{}}={}) {
     if (!allDay.checked && localDate(end.value)<=localDate(start.value)) end.value=value(new Date(+localDate(start.value)+3600000),false);
     changed();
   });
-  // Day chips (the strip, and any fixed Today/Tomorrow buttons): one listener for all of them.
-  document.addEventListener('click',event=>{
-    const button=event.target.closest('[data-event-date]'); if (!button || button.disabled || fields[0].disabled) return;
-    const date=new Date();date.setDate(date.getDate()+Number(button.dataset.eventDate)); moveStart(dateKey(date)+(allDay.checked?'':`T${fields[1].value || '09:00'}`));
-  });
-  // The clock dial edits the same fields.
-  const dial=$('eventDial') ? initTimeDial($('eventDial'),{
-    getRange:()=>({start:localDate(start.value),end:localDate(end.value),allDay:allDay.checked}),
-    setStart:date=>moveStart(value(date,false)),
-    setEnd:date=>{end.value=value(date,false);changed();},
-    isDisabled:()=>fields[1].disabled
-  }) : null;
-  document.querySelectorAll('[data-event-duration]').forEach(button=>button.addEventListener('click',()=>{end.value=value(new Date(+localDate(start.value)+Number(button.dataset.eventDuration)*60000),false);changed();}));
   for (const field of [start,end]) field.addEventListener('change',changed);
   return {set,render};
 }

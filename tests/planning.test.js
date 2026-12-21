@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { JSDOM } from 'jsdom';
 import { usHolidays,holidaysInRange,holidayEvents } from '../holidays.js';
-import { initEventDateEditor,eventRangeSummary } from '../event-editor.js';
+import { initEventDateEditor,eventLength } from '../event-editor.js';
 process.env.TZ='America/New_York';
 test('federal holidays include observed dates across years, plus common family observances',()=>{
   const holidays=usHolidays(2026),find=name=>holidays.find(item=>item.name===name)?.date;
@@ -22,7 +22,7 @@ test('event duration survives date changes, inclusive all-day spans and all-day 
   editor.set(false,new Date('2026-10-31T09:00:00'),new Date('2026-10-31T11:00:00'));
   doc.getElementById('evtStartDate').value='2026-11-02';change('evtStartDate');
   assert.equal(doc.getElementById('evtStart').value,'2026-11-02T09:00');assert.equal(doc.getElementById('evtEnd').value,'2026-11-02T11:00');
-  doc.querySelector('[data-event-duration="30"]').click();assert.equal(doc.getElementById('evtEndTime').value,'09:30');
+  doc.getElementById('evtEndTime').value='09:30';change('evtEndTime');assert.equal(doc.getElementById('evtEnd').value,'2026-11-02T09:30');
   doc.getElementById('evtAllDay').checked=true;change('evtAllDay');assert.equal(doc.getElementById('evtStart').value,'2026-11-02');assert.equal(doc.getElementById('evtStartTime').required,false);
   doc.getElementById('evtAllDay').checked=false;change('evtAllDay');assert.equal(doc.getElementById('evtStartTime').value,'09:00');assert.equal(doc.getElementById('evtEndTime').value,'09:30');
   editor.set(true,new Date('2026-10-31T00:00:00'),new Date('2026-11-02T00:00:00'));assert.match(doc.getElementById('eventDateSummary').textContent,/3 days/);
@@ -34,6 +34,15 @@ test('invalid end times stay visible for correction, and overnight plans require
   doc.getElementById('evtEndTime').value='01:00';doc.getElementById('evtEndTime').dispatchEvent(new dom.window.Event('change'));
   assert.equal(doc.getElementById('evtEndTime').value,'01:00');assert.equal(doc.getElementById('evtEndTime').validity.valid,false);
   doc.getElementById('evtEndDate').value='2026-11-16';doc.getElementById('evtEndDate').dispatchEvent(new dom.window.Event('change'));
-  assert.equal(doc.getElementById('evtEndTime').validity.valid,true);assert.match(doc.getElementById('eventDateSummary').textContent,/3h/);
-  assert.match(eventRangeSummary('2026-11-01','2026-11-01',true),/All day/);
+  assert.equal(doc.getElementById('evtEndTime').validity.valid,true);assert.equal(doc.getElementById('eventDateSummary').textContent,'3 hours');
+  assert.equal(eventLength('2026-11-01','2026-11-01',true),'All day');
+});
+test('the line under Starts and Ends says how long, in words',()=>{
+  assert.equal(eventLength('2026-11-01T09:00','2026-11-01T09:45',false),'45 min');
+  assert.equal(eventLength('2026-11-01T09:00','2026-11-01T10:00',false),'1 hour');
+  assert.equal(eventLength('2026-11-01T09:00','2026-11-01T11:15',false),'2 hours 15 min');
+  assert.equal(eventLength('2026-11-01T09:00','2026-11-02T10:00',false),'1 day 1 hour');
+  assert.equal(eventLength('2026-11-01','2026-11-03',true),'3 days');
+  assert.match(eventLength('2026-11-01T09:00','2026-11-01T09:00',false),/Ends needs to be after Starts/);
+  assert.match(eventLength('2026-11-03','2026-11-01',true),/Ends needs to be after Starts/);
 });
