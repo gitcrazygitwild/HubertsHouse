@@ -1,5 +1,6 @@
-/* The event window: a big title, a clock you drag, chips for the rest, and the extras folded
-   away. Loaded last so it wins over the older modal styles (planning.css, styles.css). */
+/* The event window: a big title, Starts and Ends rows (the phone's own date and time wheels),
+   Where, Who, and the extras folded away. Loaded last so it wins over the older modal styles
+   (planning.css, styles.css). */
 #modalBackdrop .modal { padding:0; overflow:hidden; }
 #modalBackdrop .modal-header { padding:14px 18px 6px; border-bottom:0; margin:0; }
 #modalBackdrop .modal-title { font-family:var(--font-ui, system-ui); font-size:12px; font-weight:700; letter-spacing:.08em; text-transform:uppercase; color:var(--muted); }
@@ -24,54 +25,30 @@
 #eventForm .event-schedule { border:0; background:none; padding:0; margin:0; display:grid; gap:12px; }
 .event-when-head { display:flex; align-items:center; justify-content:space-between; }
 .event-all-day { font-size:13px; font-weight:600; color:var(--text); }
-.event-days { display:flex; gap:6px; overflow-x:auto; scrollbar-width:none; margin:0 -18px; padding:2px 18px; scroll-snap-type:x proximity; }
-.event-days::-webkit-scrollbar { display:none; }
-.event-days button { flex:none; scroll-snap-align:start; display:grid; place-items:center; gap:1px; min-width:56px; min-height:52px; padding:6px 10px; border-radius:14px; border:1px solid var(--border); background:var(--card); color:var(--text); font:inherit; cursor:pointer; }
-.event-days button span { font-size:11px; font-weight:600; color:var(--muted); }
-.event-days button b { font-size:17px; font-weight:600; line-height:1; }
-.event-days button[aria-pressed="true"] { background:var(--accent); border-color:var(--accent); color:#fff; }
-.event-days button[aria-pressed="true"] span { color:#ffffffcc; }
-.event-days button:disabled { opacity:.5; cursor:default; }
-
-/* The clock. */
-.time-dial { display:grid; justify-items:center; gap:10px; touch-action:none; user-select:none; -webkit-user-select:none; }
-.time-dial[hidden] { display:none !important; }
-.dial-wrap { position:relative; width:min(250px, 72vw); aspect-ratio:1; }
-.dial-face { width:100%; height:100%; display:block; overflow:visible; cursor:grab; }
-.time-dial.is-dragging .dial-face { cursor:grabbing; }
-.dial-plate { fill:var(--soft, #f1f2ea); }
-.dial-track { fill:none; stroke:var(--border); stroke-width:10; }
-.dial-arc { fill:none; stroke:var(--accent); stroke-width:10; stroke-linecap:round; opacity:.35; }
-.dial-tick { stroke:var(--muted); stroke-width:1; opacity:.35; }
-.dial-tick.big { stroke-width:2; opacity:.6; }
-.dial-hour { font:600 12px var(--font-ui, system-ui); fill:var(--muted); }
-.dial-dot { cursor:grab; outline:none; transition:r .12s ease; }
-.dial-dot.start { fill:var(--accent); stroke:var(--card); stroke-width:3; filter:drop-shadow(0 2px 4px #0003); }
-.dial-dot.end { fill:var(--card); stroke:var(--accent); stroke-width:3; }
-.dial-dot:focus-visible { stroke:#ab885b; stroke-width:4; }
-.time-dial.is-dragging .dial-dot { r:16; }
-.dial-readout { position:absolute; inset:0; display:grid; place-content:center; justify-items:center; text-align:center; pointer-events:none; }
-.dial-readout strong { font-family:var(--font-display, Georgia, serif); font-size:34px; font-weight:400; line-height:1; letter-spacing:-.02em; }
-.dial-readout strong small { font-family:var(--font-ui, system-ui); font-size:12px; font-weight:700; margin-left:3px; color:var(--muted); }
-.dial-readout span { font-size:12px; color:var(--muted); margin-top:5px; }
-.dial-readout em { font-style:normal; font-size:11px; font-weight:700; color:var(--accent); margin-top:3px; }
-.dial-halves { display:inline-flex; padding:3px; border-radius:999px; background:var(--soft, #f1f2ea); }
-.dial-halves button { border:0; background:none; border-radius:999px; padding:6px 16px; font:inherit; font-size:12px; font-weight:700; color:var(--muted); cursor:pointer; }
-.dial-halves button[aria-pressed="true"] { background:var(--card); color:var(--text); box-shadow:0 1px 3px #0002; }
-.time-dial.is-disabled { opacity:.55; pointer-events:none; }
-
-.event-durations { display:flex; justify-content:center; flex-wrap:wrap; gap:6px; }
-.event-durations[hidden] { display:none !important; }
-.event-durations button { border:1px solid var(--border); background:var(--card); color:var(--text); border-radius:999px; padding:6px 13px; min-height:32px; font:inherit; font-size:12px; cursor:pointer; }
-.event-durations button[aria-pressed="true"] { background:var(--accent); border-color:var(--accent); color:#fff; }
-#eventForm .event-date-summary { border:0; margin:0; padding:0; text-align:center; font-size:13px; font-weight:600; }
-.event-exact > summary, .event-more > summary { cursor:pointer; list-style:none; }
-.event-exact > summary::-webkit-details-marker, .event-more > summary::-webkit-details-marker { display:none; }
-.event-exact > summary { text-align:center; font-size:12px; font-weight:600; color:var(--accent); }
-.event-exact > summary::after { content:' ›'; }
-.event-exact[open] > summary::after { content:' ‹'; }
-.event-exact[open] { padding-top:4px; }
-.event-exact small { display:block; text-align:center; font-size:10px; }
+.event-when-row { display:flex; align-items:center; gap:8px; min-width:0; }
+.event-when-label { flex:0 0 52px; font-size:15px; font-weight:600; color:var(--text); }
+.event-when-date { flex:1 1 0; min-width:0; max-width:15em; margin:0; }
+.event-when-time { flex:0 1 8.6em; min-width:0; margin:0; }
+#eventForm .event-when-row input { width:100%; min-width:0; box-sizing:border-box; min-height:44px; margin:0; padding:10px 11px; border:1px solid transparent; border-radius:12px; background:var(--soft, #f1f2ea); color:var(--text); font:inherit; font-size:16px; font-variant-numeric:tabular-nums; }
+#eventForm .event-when-row input:focus { border-color:var(--accent); background:var(--card); outline:none; }
+#eventForm .event-when-row input:disabled { opacity:.6; }
+/* iPhone centres the value in a native date/time box; line it up with the rest. */
+#eventForm .event-when-row input::-webkit-date-and-time-value { text-align:left; }
+#eventForm .event-date-summary { border:0; margin:-4px 0 0; padding:0 0 0 60px; font-size:12px; font-weight:600; line-height:1.4; color:var(--muted); }
+#eventForm .event-date-summary.is-wrong { color:#a54f39; }
+/* On touch screens a tap on the box opens the picker, so the little calendar and clock icons
+   only take room from the date and time. */
+@media (pointer:coarse) { #eventForm .event-when-row input::-webkit-calendar-picker-indicator { display:none; } }
+/* With a mouse the icons stay, so the time box needs room for one. */
+@media (pointer:fine) { .event-when-time { flex-basis:10em; } }
+/* The smallest phones: Starts and Ends go above their boxes so the dates fit. */
+@media (max-width:359px) {
+  .event-when-row { flex-wrap:wrap; row-gap:4px; }
+  .event-when-label { flex-basis:100%; font-size:13px; }
+  #eventForm .event-date-summary { padding-left:0; margin-top:0; }
+}
+.event-more > summary { cursor:pointer; list-style:none; }
+.event-more > summary::-webkit-details-marker { display:none; }
 
 /* Who's coming: one row of chips, Frankie included. */
 #eventForm .owner-chips { gap:6px; }
@@ -102,7 +79,6 @@
 #eventForm .modal-actions #cancelBtn { border:0; }
 @media (max-width:650px) {
   #eventForm.event-sheet { padding:0 16px; }
-  .event-days { margin:0 -16px; padding:2px 16px; }
   #eventForm .modal-actions { margin:4px -16px 0; padding-left:16px; padding-right:16px; }
   #eventForm .modal-actions #saveBtn { max-width:none; }
   .event-more-grid { grid-template-columns:1fr; }
@@ -110,7 +86,6 @@
 #eventForm .owner-row { display:contents; }
 /* iPhones force text boxes to at least 16px (to stop zooming); the title stays a headline. */
 #eventForm input.event-title-input { font-size:28px !important; }
-@media (max-width:650px) { .dial-wrap { width:min(228px, 64vw); } }
 /* The packing-list offer on trips (trip-pack.js). */
 .event-pack { display:flex; flex-wrap:wrap; align-items:center; gap:6px 12px; }
 .event-pack .btn { padding:9px 14px; }

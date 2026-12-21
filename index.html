@@ -23,13 +23,13 @@
   <link rel="stylesheet" href="./connected-home.css?v=20261115_v7" />
   <link rel="stylesheet" href="./family.css?v=20261115_v7" />
   <link rel="stylesheet" href="./baby.css?v=20261115_v7" />
-  <link rel="stylesheet" href="./planning.css?v=20261115_v7" />
+  <link rel="stylesheet" href="./planning.css?v=20261221_v1" />
   <link rel="stylesheet" href="./frankie.css?v=20261213_v1" />
   <link rel="stylesheet" href="./upgrades.css?v=20261220_v1" />
   <link rel="stylesheet" href="./devices.css?v=20261118_v1" />
   <link rel="stylesheet" href="./life.css?v=20261121_v1" />
   <link rel="stylesheet" href="./mobile.css?v=20261117_v1" />
-  <link rel="stylesheet" href="./event-editor.css?v=20261122_v1" />
+  <link rel="stylesheet" href="./event-editor.css?v=20261221_v1" />
   <link rel="stylesheet" href="./flights.css?v=20261213_v3" />
 </head>
 <body>
@@ -480,13 +480,11 @@
           <section class="event-schedule" aria-label="When">
             <div class="event-when-head"><span class="event-section-label">When</span><label class="event-all-day"><input id="evtAllDay" type="checkbox" /> All day</label></div>
             <input id="evtStart" type="datetime-local" hidden tabindex="-1" /><input id="evtEnd" type="datetime-local" hidden tabindex="-1" />
-            <div id="eventDays" class="event-days" role="group" aria-label="Day"></div>
-            <div id="eventDial" class="time-dial"></div>
-            <div id="eventDurations" class="event-durations" role="group" aria-label="How long"><button type="button" data-event-duration="30">30 min</button><button type="button" data-event-duration="60">1 hour</button><button type="button" data-event-duration="120">2 hours</button><button type="button" data-event-duration="180">3 hours</button></div>
+            <div class="event-when-row"><span class="event-when-label" aria-hidden="true">Starts</span><label class="event-when-date"><span class="sr-only">Start date</span><input id="evtStartDate" type="date" required /></label><label class="event-when-time"><span class="sr-only">Start time</span><input id="evtStartTime" type="time" required /></label></div>
+            <div class="event-when-row"><span class="event-when-label" aria-hidden="true">Ends</span><label class="event-when-date"><span class="sr-only">End date</span><input id="evtEndDate" type="date" required /></label><label class="event-when-time"><span class="sr-only">End time</span><input id="evtEndTime" type="time" required /></label></div>
             <p id="eventDateSummary" class="event-date-summary" aria-live="polite"></p>
-            <details id="eventExact" class="event-exact"><summary>Exact dates &amp; times</summary><div class="event-date-columns"><div><label class="field"><span>Start date</span><input id="evtStartDate" type="date" required /></label><label class="field event-time-field"><span>Start time</span><input id="evtStartTime" type="time" required /></label></div><div><label class="field"><span id="eventEndDateLabel">End date</span><input id="evtEndDate" type="date" required /></label><label class="field event-time-field"><span>End time</span><input id="evtEndTime" type="time" required /></label></div></div><small id="eventTimezone" class="muted"></small></details>
           </section>
-          <div class="field where-field"><label for="evtLocation"><span>Where</span></label><div class="place-suggest-wrap"><input id="evtLocation" type="text" maxlength="300" placeholder="Start typing a town, a venue you’ve used, or an address" autocomplete="off" /><div id="evtLocationList" class="place-suggest" role="listbox" aria-label="Suggested places" hidden></div></div><small id="evtLocationWeather" class="muted where-weather" aria-live="polite">Outside the Richmond area? You’ll see the weather there.</small></div>
+          <div class="field where-field"><label for="evtLocation"><span>Where</span></label><div class="place-suggest-wrap"><input id="evtLocation" type="text" maxlength="300" placeholder="Add a place or address" autocomplete="off" /><div id="evtLocationList" class="place-suggest" role="listbox" aria-label="Suggested places" hidden></div></div><small id="evtLocationWeather" class="muted where-weather" aria-live="polite"></small></div>
           <div id="eventOverlap" class="event-overlap hidden" role="status" aria-live="polite"></div>
           <div class="field"><span id="evtOwnerLabel">Who’s coming?</span><div class="owner-chips" role="group" aria-labelledby="evtOwnerLabel"><button type="button" data-owner-chip="both">Both</button><button type="button" data-owner-chip="hanry">hanry</button><button type="button" data-owner-chip="karena">Karena</button><button type="button" data-owner-chip="custom">Other…</button><label class="owner-frankie" title="Frankie comes along"><input id="evtWithFrankie" type="checkbox" /><span>＋ Frankie</span></label></div></div>
           <div class="row owner-row"><label class="field owner-select-field" hidden>

@@ -37,8 +37,7 @@ async function fixture(options = {}) {
   await module('stores.js',[]);
   await module('checklist-ui.js',[]);
   await module('panels.js',[]);
-  await module('time-dial.js',['initTimeDial','minutesAt','startFrom','endFrom']);
-  await module('event-editor.js',['initEventDateEditor','eventRangeSummary']);
+  await module('event-editor.js',['initEventDateEditor','eventLength']);
   await module('event-planning.js',['overlappingEvents','preferredCalendar']);
   await module('cat-crew.js',['initCatCrew','cats','portrait']);
   await module('dashboard.js',['initDashboard']);
@@ -977,32 +976,52 @@ test('events away from Richmond show the weather where they are', async t => {
   assert.ok(![...doc.querySelectorAll('.home-week-event')].some(card => card.textContent.includes('Lemaire') && card.querySelector('.home-event-weather')));
   assert.deepEqual(errors, []);
 });
-test('event window: day chips, a clock to drag, the extras folded away', async t => {
+test('event window: Starts and Ends rows, no shortcut buttons, the extras folded away', async t => {
   const {dom,w,doc,errors}=await fixture(); t.after(() => dom.window.close());
   doc.getElementById('quickEvent').click(); await settle();
-  const days=[...doc.querySelectorAll('#eventDays [data-event-date]')];
-  assert.equal(days.length, 14); assert.equal(days[0].textContent, 'Today'); assert.equal(days[1].textContent, 'Tomorrow');
-  // A new event starts at the next full hour: today, or tomorrow when that's after 11 PM.
-  const startsTomorrow=new Date().getHours()===23;
-  assert.equal(days[startsTomorrow ? 1 : 0].getAttribute('aria-pressed'), 'true', 'a new event starts at the next hour');
-  days[2].click(); await settle();
-  const picked=new Date(); picked.setDate(picked.getDate()+2);
-  assert.equal(doc.getElementById('evtStartDate').value, `${picked.getFullYear()}-${String(picked.getMonth()+1).padStart(2,'0')}-${String(picked.getDate()).padStart(2,'0')}`);
-  assert.equal(doc.querySelector('#eventDays [data-event-date="2"]').getAttribute('aria-pressed'), 'true');
-  // The clock shows the start, and AM/PM switches halves of the day.
-  const readout=doc.querySelector('#eventDial .dial-readout'); assert.ok(readout && doc.querySelector('#eventDial .dial-dot.start') && doc.querySelector('#eventDial .dial-dot.end'));
-  const before=doc.getElementById('evtStartTime').value, hour=Number(before.slice(0,2));
-  doc.querySelector(`#eventDial [data-half="${hour < 12 ? 'PM' : 'AM'}"]`).click(); await settle();
-  assert.equal(Number(doc.getElementById('evtStartTime').value.slice(0,2)), (hour + 12) % 24); assert.match(readout.textContent, hour < 12 ? /PM/ : /AM/);
-  doc.querySelector('[data-event-duration="180"]').click(); await settle();
-  assert.match(doc.getElementById('eventDateSummary').textContent, /3h/);
-  // All day hides the clock and opens the exact dates.
-  const allDay=doc.getElementById('evtAllDay'); allDay.checked=true; allDay.dispatchEvent(new w.Event('change', {bubbles:true})); await settle();
-  assert.equal(doc.getElementById('eventDial').hidden, true); assert.equal(doc.getElementById('eventExact').open, true);
-  // Extras are folded for a new event; Frankie is a chip next to the people.
-  assert.equal(doc.getElementById('eventMore').open, false);
+  const $=id => doc.getElementById(id), change=id => $(id).dispatchEvent(new w.Event('change', {bubbles:true}));
+  const ymd=d => `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;
+  // Household asked (Dec 21): adding an event on a phone was too busy. No day strip, clock, AM/PM or length buttons;
+  // the phone's own date and time pickers, always showing, like the Frankie log window.
+  const when=doc.querySelector('#eventForm .event-schedule');
+  assert.equal(when.querySelectorAll('button').length, 0, 'no shortcut buttons in When');
+  assert.equal(doc.querySelectorAll('[data-event-date], [data-event-duration], #eventDial, #eventExact').length, 0);
+  assert.deepEqual([...when.querySelectorAll('.event-when-label')].map(n => n.textContent), ['Starts','Ends']);
+  for (const id of ['evtStartDate','evtStartTime','evtEndDate','evtEndTime']) assert.ok(!$(id).closest('details') && !$(id).closest('[hidden]'), `${id} shows without opening anything`);
+  assert.equal($('evtStartDate').type, 'date'); assert.equal($('evtStartTime').type, 'time');
+  // A new event starts at the next full hour (today, or tomorrow after 11 PM) and lasts an hour.
+  const next=new Date(); next.setHours(next.getHours()+1, 0, 0, 0);
+  assert.equal($('evtStartDate').value, ymd(next)); assert.equal($('evtStartTime').value, `${String(next.getHours()).padStart(2,'0')}:00`);
+  assert.equal($('eventDateSummary').textContent, '1 hour');
+  // Moving the start keeps the length; moving the end changes it.
+  const day=new Date(); day.setDate(day.getDate()+2);
+  $('evtStartDate').value=ymd(day); change('evtStartDate'); $('evtStartTime').value='18:30'; change('evtStartTime'); await settle();
+  assert.equal($('evtEndDate').value, ymd(day)); assert.equal($('evtEndTime').value, '19:30');
+  $('evtEndTime').value='21:00'; change('evtEndTime'); await settle();
+  assert.equal($('eventDateSummary').textContent, '2 hours 30 min');
+  // An end before the start says so and blocks saving, until it's fixed.
+  $('evtEndTime').value='17:00'; change('evtEndTime'); await settle();
+  assert.match($('eventDateSummary').textContent, /Ends needs to be after Starts/); assert.ok($('eventDateSummary').classList.contains('is-wrong'));
+  assert.equal($('evtEndTime').validity.valid, false);
+  $('evtEndTime').value='21:00'; change('evtEndTime'); await settle();
+  assert.equal($('evtEndTime').validity.valid, true); assert.ok(!$('eventDateSummary').classList.contains('is-wrong'));
+  // Extras are folded for a new event; Frankie is a chip next to the people; one Save, at the bottom.
+  assert.equal($('eventMore').open, false);
   assert.ok(doc.querySelector('.owner-chips #evtWithFrankie'), '+ Frankie sits with the who chips');
-  assert.ok(doc.getElementById('saveBtnTop').classList.contains('event-save-top'), 'one Save, at the bottom (the top one is styled away)');
+  assert.ok($('saveBtnTop').classList.contains('event-save-top'), 'one Save, at the bottom (the top one is styled away)');
+  assert.equal($('evtLocation').placeholder, 'Add a place or address'); assert.equal($('evtLocationWeather').textContent, '');
+  $('evtTitle').value='Dinner out'; $('eventForm').requestSubmit(); await settle();
+  const saved=w.__testApp.getDocs().find(d => d.title === 'Dinner out');
+  assert.equal(new Date(saved.start).getHours(), 18); assert.equal(new Date(saved.start).getMinutes(), 30);
+  assert.equal((new Date(saved.end) - new Date(saved.start)) / 60000, 150);
+  // All day hides the times; the summary counts days, the end day included.
+  doc.getElementById('quickEvent').click(); await settle();
+  $('evtAllDay').checked=true; change('evtAllDay'); await settle();
+  assert.ok($('evtStartTime').closest('label').hidden && $('evtEndTime').closest('label').hidden);
+  assert.equal($('eventDateSummary').textContent, 'All day');
+  const last=new Date(`${$('evtStartDate').value}T12:00`); last.setDate(last.getDate()+2);
+  $('evtEndDate').value=ymd(last); change('evtEndDate'); await settle();
+  assert.equal($('eventDateSummary').textContent, '3 days');
   assert.deepEqual(errors, []);
 });
 test('Settings shows whether Huckleberry, Publix and the email are working, and Today warns when one stops', async t => {
