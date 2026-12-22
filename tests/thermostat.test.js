@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
-const { createThermostat, createTccClient, readThermostat, planChange, applySettings, readCookies, cookieHeader, quarterHourClock } = await import('../functions/thermostat.js');
+const { createThermostat, createTccClient, readThermostat, planChange, applySettings, readCookies, cookieHeader, quarterHourClock, lateChange, reason } = await import('../functions/thermostat.js');
 const { encryptCredential, decryptCredential } = await import('../functions/crypto.js');
 
 const KEY = randomBytes(32).toString('base64'), NOW = Date.parse('2026-12-07T15:00:00Z');
@@ -244,4 +244,53 @@ test('a heat-only house: turning cooling off hides Cool and Auto everywhere, and
   assert.deepEqual((await home.change('123456', { heat:71 })).thermostat.modes, ['heat', 'off']);
   assert.deepEqual((await home.setCooling('uid-1', '123456', true)).thermostat.modes, ['heat', 'cool', 'auto', 'off'], 'back on');
   await assert.rejects(home.setCooling('uid-1', '999', false), error => error.code === 'not-found');
+});
+
+// Household, Dec 21 (10:38 PM): the schedule line said "The operation was aborted due to timeout", fetch's own
+// words for TCC taking longer than 20 seconds.
+test('when TCC is too slow: a plain message, never "connect it again", and the schedule says it is still trying', async () => {
+  const fake = tcc(); let t = NOW, slow = null;
+  const timeout = () => { throw new DOMException('The operation was aborted due to timeout', 'TimeoutError'); };
+  const net = { ...fake, fetch:async (url, init = {}) => slow?.(new URL(url).pathname, init.method || 'GET') ? timeout() : fake.fetch(url, init) };
+  const { db, home } = service(net, { now:() => t });
+  await home.connect('uid-1', { email:'a@b.co', password:'right' });
+  slow = path => path.startsWith('/portal/Device/CheckDataSession');
+  await assert.rejects(home.snapshot({ force:true }), error => error.code === 'unavailable' && error.message === 'TCC took too long to answer. Try again in a minute.');
+  // A sign-in that times out is TCC being slow, not a wrong password: no "connect it again", and it can sign in later.
+  t += 5 * 60000; fake.endSession(); slow = (path, method) => path === '/portal' && method === 'POST';
+  await assert.rejects(home.snapshot({ force:true }), error => error.code === 'unavailable' && /took too long/.test(error.message));
+  assert.equal((await home.status()).needsReconnect, false, 'a slow sign-in doesn’t ask for reconnecting');
+  slow = null; t += 5 * 60000;
+  assert.equal((await home.snapshot({ force:true })).thermostats[0].name, 'Hallway', 'signs in fine once TCC answers');
+  // A dropped connection reads the same way.
+  const offline = { ...fake, fetch:async () => { throw new TypeError('fetch failed'); } };
+  await assert.rejects(createTccClient({ fetch:offline.fetch }).locations({}), error => error.code === 'unavailable' && error.message === 'Couldn’t reach TCC. Try again in a minute.');
+
+  // The schedule: the 10:30 PM change times out, says so plainly, tries again, and gives up after four tries.
+  await home.saveSchedule('uid-1', '123456', { on:true, periods:[{ at:'07:00', days:'all', heat:70, cool:76 }, { at:'22:30', days:'all', heat:66, cool:72 }] });
+  slow = path => path === '/portal/Device/SubmitControlScreenChanges'; t = Date.parse('2026-12-08T03:31:00Z');
+  assert.deepEqual(await home.watch(), { applied:0, failed:1 });
+  let line = (await home.status()).schedule[123456];
+  assert.equal(line.problem, 'The 10:30 PM change hasn’t reached the thermostat yet: TCC took too long to answer. Trying again in a few minutes.');
+  assert.equal(line.retrying, true);
+  for (let i = 0; i < 4; i++) { t += 11 * 60000; await home.watch(); }
+  line = (await home.status()).schedule[123456];
+  assert.equal(line.problem, 'The 10:30 PM change didn’t reach the thermostat: TCC took too long to answer. Your schedule tries again at its next time, or change it here.');
+  assert.equal(line.retrying, undefined);
+  assert.equal((await home.status()).needsReconnect, false);
+  slow = null; t = Date.parse('2026-12-08T12:01:00Z');
+  assert.deepEqual(await home.watch(), { applied:1, failed:0 });
+  assert.equal((await home.status()).schedule[123456].problem, null, 'the next time clears it');
+  assert.ok(!JSON.stringify(db.docs.get('privateThermostat/schedule')).includes('aborted'), 'fetch’s wording is never saved');
+});
+test('schedule lines: records saved before this fix, a signed-out house, and the reason without “Try again”', () => {
+  assert.deepEqual(lateChange({ key:'2026-12-22T22:30|65|72', ok:false, tries:2, problem:'The operation was aborted due to timeout' }),
+    { text:'The 10:30 PM change hasn’t reached the thermostat yet: TCC took too long to answer. Trying again in a few minutes.', retrying:true });
+  assert.match(lateChange({ key:'2026-12-22T07:00|70|76', ok:false, tries:4, gaveUp:true, problem:'Hallway is offline. Check its Wi-Fi.' }).text, /^The 7:00 AM change didn’t reach the thermostat: Hallway is offline\. Check its Wi-Fi\. Your schedule/);
+  assert.equal(lateChange({ key:'2026-12-22T12:15|70|76', ok:false, code:'unauthenticated', problem:'TCC signed this house out.' }).text, 'TCC signed this house out, so your schedule is paused. Connect it again in Settings.');
+  assert.match(lateChange({ ok:false, problem:'x' }, true).text, /signed this house out/);
+  assert.match(lateChange({ ok:false, tries:1, problem:'' }).text, /^The last scheduled change hasn’t reached the thermostat yet: TCC didn’t take it\./);
+  assert.equal(reason('TCC didn’t answer (503). Try again in a minute.'), 'TCC didn’t answer (503).');
+  assert.equal(reason('TCC asked us to slow down. Try again in a few minutes.'), 'TCC asked us to slow down.');
+  assert.equal(reason('fetch failed'), 'TCC took too long to answer.');
 });

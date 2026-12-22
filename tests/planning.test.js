@@ -27,6 +27,11 @@ test('event duration survives date changes, inclusive all-day spans and all-day 
   doc.getElementById('evtAllDay').checked=false;change('evtAllDay');assert.equal(doc.getElementById('evtStartTime').value,'09:00');assert.equal(doc.getElementById('evtEndTime').value,'09:30');
   editor.set(true,new Date('2026-10-31T00:00:00'),new Date('2026-11-02T00:00:00'));assert.match(doc.getElementById('eventDateSummary').textContent,/3 days/);
   doc.getElementById('evtStartDate').value='2026-11-02';change('evtStartDate');assert.equal(doc.getElementById('evtEnd').value,'2026-11-04');
+  // An event ending at midnight, made all day, is one day (a new event at 11 PM ends at 12 AM).
+  editor.set(false,new Date('2026-12-21T23:00:00'),new Date('2026-12-22T00:00:00'));
+  doc.getElementById('evtAllDay').checked=true;change('evtAllDay');
+  assert.equal(doc.getElementById('evtEnd').value,'2026-12-21');assert.equal(doc.getElementById('eventDateSummary').textContent,'All day');
+  doc.getElementById('evtAllDay').checked=false;change('evtAllDay');assert.equal(doc.getElementById('evtStart').value,'2026-12-21T23:00');
 });
 test('invalid end times stay visible for correction, and overnight plans require their end date',async t=>{
   const dom=new JSDOM(await readFile(new URL('../index.html',import.meta.url),'utf8')),old=globalThis.document;globalThis.document=dom.window.document;t.after(()=>{globalThis.document=old;dom.window.close();});
