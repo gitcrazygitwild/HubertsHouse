@@ -52,10 +52,10 @@ export function planNextText(t, plan, now = Date.now()) {
 function planLine(t, plan, now) {
   const next = planNextText(t, plan, now), off = t.online === false;
   const text = !plan?.on ? 'Warmer by day, cooler at night: set the times once.'
-    : plan.problem ? `⚠️ ${plan.problem}`
+    : plan.problem ? `${plan.retrying ? '⏳' : '⚠️'} ${plan.problem}`
     : t.mode === 'off' ? 'Your schedule waits while the system is off.'
     : next ? `On your schedule. Next: ${next}.` : 'On your schedule.';
-  return `<div class="tstat-plan${plan?.on ? ' is-on' : ''}${plan?.problem ? ' has-problem' : ''}"><span>📅 ${esc(text)}</span><button type="button" class="btn" data-tstat-plan${off ? ' disabled' : ''}>${plan?.on ? 'Edit schedule' : 'Set a schedule'}</button></div>`;
+  return `<div class="tstat-plan${plan?.on ? ' is-on' : ''}${plan?.problem && !plan.retrying ? ' has-problem' : ''}"><span>${plan?.problem ? '' : '📅 '}${esc(text)}</span><button type="button" class="btn" data-tstat-plan${off ? ' disabled' : ''}>${plan?.on ? 'Edit schedule' : 'Set a schedule'}</button></div>`;
 }
 function planRow(period, t) {
   const step = stepFor(t.unit), field = (side, label) => {

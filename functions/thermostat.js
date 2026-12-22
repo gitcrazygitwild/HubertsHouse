@@ -9,12 +9,19 @@
 // TCC sessions expire and there's no token to refresh them, so the email and password are
 // kept encrypted (with the session cookies) in the server-only privateThermostat/home to sign
 // in again. Sign-ins are kept rare: at most one per request, none within 3 minutes of the
-// last, and a rejected one marks the connection for reconnecting instead of trying again.
+// last, and a rejected one marks the connection for reconnecting instead of trying again (a slow
+// or unreachable TCC never does: that is only worth another try later).
 // The household's own schedule (thermostat-schedule.js) lives in privateThermostat/schedule;
 // watch() applies each time once, as a hold, so the thermostat's own program doesn't undo it.
 import { checkPlan, currentPeriod, periodKey, periodChange } from './shared/thermostat-schedule.js';
 export class ThermostatError extends Error { constructor(code, message) { super(message); this.code = code; } }
 const fail = (code, message) => { throw new ThermostatError(code, message); };
+// fetch's own errors ("The operation was aborted due to timeout", "fetch failed") never reach the
+// household: TCC is slow or unreachable, which is worth another try, never a wrong password.
+const unreachable = error => {
+  if (error instanceof ThermostatError) throw error;
+  fail('unavailable', error?.name === 'TimeoutError' || error?.name === 'AbortError' ? 'TCC took too long to answer. Try again in a minute.' : 'Couldn’t reach TCC. Try again in a minute.');
+};
 const BASE = 'https://mytotalconnectcomfort.com', AUTH = '.ASPXAUTH_TRUEHOME';
 const CACHE_MS = 2 * 60000, RELOGIN_GAP = 3 * 60000, MAX_THERMOSTATS = 4;
 const RETRY_GAP = 10 * 60000, MAX_TRIES = 4; // a scheduled change that fails: a few more tries, spaced out
@@ -51,7 +58,7 @@ export function createTccClient({ fetch = globalThis.fetch } = {}) {
     let url = `${BASE}${path}`, body = form ? new URLSearchParams(form).toString() : json !== undefined ? JSON.stringify(json) : undefined;
     let type = form ? 'application/x-www-form-urlencoded' : 'application/json';
     for (let hops = 0; ; hops++) {
-      const response = await fetch(url, { method, redirect:'manual', body, signal:AbortSignal.timeout(20000), headers:{ ...HEADERS, 'content-type':type, ...(Object.keys(jar).length ? { cookie:cookieHeader(jar) } : {}) } });
+      const response = await fetch(url, { method, redirect:'manual', body, signal:AbortSignal.timeout(20000), headers:{ ...HEADERS, 'content-type':type, ...(Object.keys(jar).length ? { cookie:cookieHeader(jar) } : {}) } }).catch(unreachable);
       readCookies(response, jar);
       const next = response.status >= 300 && response.status < 400 ? response.headers.get('location') : null;
       if (!next || !follow || hops >= 5) return response;
@@ -66,7 +73,7 @@ export function createTccClient({ fetch = globalThis.fetch } = {}) {
     if (response.status === 429) fail('resource-exhausted', 'TCC asked us to slow down. Try again in a few minutes.');
     if (!response.ok) fail('unavailable', `TCC didn’t answer (${response.status}). Try again in a minute.`);
     if (!/json/i.test(response.headers.get('content-type') || '')) fail('unauthenticated', 'TCC signed this house out.'); // its sign-in page, in HTML
-    return response.json();
+    return response.json().catch(unreachable); // the 20-second limit covers the body too
   }
   return {
     // Returns the session cookies. Whether TCC accepted the password shows on the first data
@@ -162,6 +169,25 @@ export function applySettings(session = {}, settings = {}) {
   return next;
 }
 
+// ---------- A scheduled change that didn't go through ----------
+// Why, without the "Try again…" advice (the schedule tries again by itself). Records saved before
+// fetch's errors were translated still hold its wording.
+export function reason(message) {
+  const said = String(message || '').trim();
+  if (!said || /aborted due to timeout|operation was aborted|fetch failed/i.test(said)) return said ? 'TCC took too long to answer.' : 'TCC didn’t take it.';
+  const why = said.replace(/\s*Try again[^.]*\.\s*$/, '');
+  return /[.!?]$/.test(why) ? why : `${why}.`;
+}
+const twelveHour = at => { const [h, m] = String(at || '').split(':').map(Number); return Number.isFinite(h) && Number.isFinite(m) ? `${h % 12 || 12}:${String(m).padStart(2, '0')} ${h < 12 ? 'AM' : 'PM'}` : null; };
+// The card's line for a scheduled change that failed: which one, why, and whether it's still trying.
+export function lateChange(last, signedOut = false) {
+  if (signedOut || last.code === 'unauthenticated') return { text:'TCC signed this house out, so your schedule is paused. Connect it again in Settings.' };
+  const at = twelveHour(String(last.key || '').split('|')[0].split('T')[1]), change = at ? `The ${at} change` : 'The last scheduled change';
+  return last.gaveUp
+    ? { text:`${change} didn’t reach the thermostat: ${reason(last.problem)} Your schedule tries again at its next time, or change it here.` }
+    : { text:`${change} hasn’t reached the thermostat yet: ${reason(last.problem)} Trying again in a few minutes.`, retrying:true };
+}
+
 // ---------- The household's connection ----------
 export function createThermostat({ db, key, encrypt, decrypt, client = createTccClient(), now = Date.now, log = () => {}, timeZone = 'America/New_York' }) {
   const ref = db.doc('privateThermostat/home'), plansRef = db.doc('privateThermostat/schedule'), owner = 'tcc:household';
@@ -188,7 +214,7 @@ export function createThermostat({ db, key, encrypt, decrypt, client = createTcc
       const reconnect = async () => { await ref.set({ needsReconnect:true }, { merge:true }); fail('unauthenticated', 'TCC signed this house out. Connect it again in Settings.'); };
       let fresh;
       try { fresh = await client.login(secret.email, secret.password); }
-      catch (again) { if (again.code === 'unavailable') throw again; return reconnect(); }
+      catch (again) { if (again.code !== 'permission-denied') throw again; return reconnect(); } // slow or down is not a wrong password
       await save({ ...secret, jar:fresh }, { lastLoginAt:iso(now()), needsReconnect:false });
       try {
         const result = await work(fresh);
@@ -253,7 +279,7 @@ export function createThermostat({ db, key, encrypt, decrypt, client = createTcc
       return { record:{ key, at:iso(now()), ok:true, ...(result.skipped ? { skipped:'off' } : {}) }, thermostat:result.thermostat };
     } catch (error) {
       const tries = (last?.key === key ? last.tries || 1 : 0) + 1, final = error.code === 'invalid-argument' || error.code === 'not-found' || tries >= MAX_TRIES;
-      return { record:{ key, at:iso(now()), ok:false, tries, ...(final ? { gaveUp:true } : {}), problem:text(error.message, 140) }, error };
+      return { record:{ key, at:iso(now()), ok:false, tries, ...(final ? { gaveUp:true } : {}), code:error.code || null, problem:text(error.message, 140) }, error };
     }
   }
   return {
@@ -262,7 +288,8 @@ export function createThermostat({ db, key, encrypt, decrypt, client = createTcc
       const plans = await loadPlans(), schedule = {};
       for (const [id, plan] of Object.entries(plans.thermostats || {})) if (plan?.periods) {
         const last = plans.applied?.[id];
-        schedule[id] = { on:plan.on === true, periods:plan.periods, problem:plan.on && last && !last.ok ? last.problem || 'The last scheduled change didn’t go through.' : null };
+        const late = plan.on && last && !last.ok ? lateChange(last, record?.needsReconnect === true) : null;
+        schedule[id] = { on:plan.on === true, periods:plan.periods, problem:late?.text || null, ...(late?.retrying ? { retrying:true } : {}) };
       }
       return { connected:!!record?.credential, needsReconnect:record?.needsReconnect === true, connectedAt:record?.connectedAt || null, schedule };
     },
@@ -305,11 +332,11 @@ export function createThermostat({ db, key, encrypt, decrypt, client = createTcc
         const result = await applyPlan(id, plan, null);
         if (result) await plansRef.set({ applied:{ ...(plans.applied || {}), [id]:result.record } }, { merge:true });
         if (result?.thermostat) thermostat = result.thermostat;
-        if (result?.error) note = `Saved. ${result.error.message} It tries again in a few minutes.`;
+        if (result?.error) note = `Saved. ${reason(result.error.message)} It tries again in a few minutes.`;
         if (result?.record.skipped) note = 'Saved. The system is off, so the schedule waits until it’s back on.';
       } else if (was?.on && known.scheduled) {
         try { thermostat = (await changeWith(id, t => t.mode === 'off' ? null : { hold:'schedule' })).thermostat; }
-        catch (error) { note = `Saved. ${error.message}`; }
+        catch (error) { note = `Saved. ${reason(error.message)}`; }
       }
       return { ok:true, schedule:{ on:plan.on, periods:plan.periods, problem:null }, thermostat, note };
     },

@@ -51,8 +51,11 @@ export function initEventDateEditor({onChange=()=>{}}={}) {
     if (field===fields[0] || field===fields[1]) moveStart(startValue); else {end.value=endValue;changed();}
   });
   allDay.addEventListener('change',()=>{
-    const from=fields[0].value,to=fields[2].value;
+    const from=fields[0].value;
+    let to=fields[2].value;
     if (allDay.checked) previousTimes=[fields[1].value,fields[3].value];
+    // Ending at midnight means it's over by the next day (11 PM to 12 AM is one day, not two).
+    if (allDay.checked && fields[3].value==='00:00' && to>from) { const last=localDate(`${to}T12:00`); last.setDate(last.getDate()-1); to=dateKey(last); }
     start.type=allDay.checked?'date':'datetime-local'; end.type=start.type;
     start.value=from+(allDay.checked?'':`T${previousTimes[0] || '09:00'}`); end.value=to+(allDay.checked?'':`T${previousTimes[1] || '10:00'}`);
     if (!allDay.checked && localDate(end.value)<=localDate(start.value)) end.value=value(new Date(+localDate(start.value)+3600000),false);

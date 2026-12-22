@@ -670,6 +670,8 @@ test('Thermostat schedule in the preview: the window, adding and removing times,
   assert.equal(card('1001').querySelectorAll('[data-tstat-mode]').length,4,'cooling is back');
   const sample=w.sampleThermostats();
   assert.match(w.thermostatHTML(sample,{ schedule:{ 1001:{ on:true, periods:w.defaultPeriods(), problem:'Downstairs is offline. Check its Wi-Fi.' } } }),/has-problem.*⚠️ Downstairs is offline/s,'a change that didn’t go through shows on the card');
+  const trying=w.thermostatHTML(sample,{ schedule:{ 1001:{ on:true, periods:w.defaultPeriods(), retrying:true, problem:'The 10:30 PM change hasn’t reached the thermostat yet: TCC took too long to answer. Trying again in a few minutes.' } } });
+  assert.match(trying,/⏳ The 10:30 PM change hasn’t reached/,'one it is still trying is calm'); assert.doesNotMatch(trying,/has-problem|📅 ⏳|📅 ⚠️/);
   assert.deepEqual(errors,[]);
 });
 test('Recently added on Today: the newest plans first, under the calendar, and a tap opens one; the Calendar page lists them too', async t => {
